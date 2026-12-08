@@ -120,6 +120,8 @@ sudo farplugd check    # what each config entry matches
 On a client, the agent owns the attachments: it keeps devices attached through
 disconnects and re-attaches them after a reboot, until you detach them.
 
+![farplug --server garage list, attach zigbee, and status, in a terminal](docs/demo.gif)
+
 ```sh
 farplug discover                   # servers announcing themselves over mDNS
 farplug --server usbgw.local list

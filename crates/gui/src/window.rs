@@ -16,16 +16,20 @@ pub fn run() -> eframe::Result {
         Claim::Elsewhere => return Ok(()),
         Claim::Here(i) => i,
     };
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("farplug")
+        .with_inner_size([780.0, 420.0])
+        .with_min_inner_size([420.0, 240.0]);
+    // On macOS eframe makes this the Dock icon, replacing the bundle's .icns,
+    // which has the margin Apple's icon grid expects.
+    #[cfg(not(target_os = "macos"))]
+    let viewport = viewport.with_icon(egui::IconData {
+        rgba: include_bytes!("../assets/icon-64.rgba").to_vec(),
+        width: 64,
+        height: 64,
+    });
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("farplug")
-            .with_inner_size([780.0, 420.0])
-            .with_min_inner_size([420.0, 240.0])
-            .with_icon(egui::IconData {
-                rgba: include_bytes!("../assets/icon-64.rgba").to_vec(),
-                width: 64,
-                height: 64,
-            }),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
@@ -47,6 +51,7 @@ pub fn run() -> eframe::Result {
                 actions,
                 new_server: String::new(),
                 renaming: None,
+                editing: None,
                 raise,
                 _instance: instance,
                 theme: theme::Follower::new(&cc.egui_ctx),
@@ -56,12 +61,23 @@ pub fn run() -> eframe::Result {
     )
 }
 
+/// A device's local note and tags while they are being edited. They are
+/// client-local: kept by the agent, never sent to the server.
+struct NoteEditor {
+    server: String,
+    id: String,
+    note: String,
+    tags: String,
+}
+
 struct Window {
     model: Arc<Mutex<Model>>,
     actions: Sender<Action>,
     new_server: String,
     /// The server being renamed, and the name typed so far.
     renaming: Option<(String, String)>,
+    /// The device whose note and tags are being edited, and the values typed.
+    editing: Option<NoteEditor>,
     /// Set when another launch asked for this window.
     raise: Arc<AtomicBool>,
     _instance: Option<Instance>,
@@ -141,6 +157,66 @@ impl eframe::App for Window {
 }
 
 impl Window {
+    /// The note and tags editor for the device being edited, if it is on this
+    /// server.
+    fn note_editor(&mut self, ui: &mut egui::Ui, server: &str) {
+        if !self
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.server == server)
+        {
+            return;
+        }
+        let (mut save, mut cancel) = (false, false);
+        let Some(e) = self.editing.as_mut() else {
+            return;
+        };
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Note");
+                ui.add(
+                    egui::TextEdit::singleline(&mut e.note)
+                        .desired_width(240.0)
+                        .hint_text("e.g. Zigbee coordinator for HA"),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Tags");
+                ui.add(
+                    egui::TextEdit::singleline(&mut e.tags)
+                        .desired_width(240.0)
+                        .hint_text("home lab, comma or space separated"),
+                );
+            });
+            ui.horizontal(|ui| {
+                save = ui.button("Save").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if save {
+            let e = self.editing.take().unwrap();
+            let note = Some(e.note.trim().to_owned()).filter(|n| !n.is_empty());
+            let tags: Vec<String> = e
+                .tags
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+                .collect();
+            let _ = self.actions.send(Action::SetNote {
+                server: e.server.clone(),
+                id: e.id.clone(),
+                note,
+            });
+            let _ = self.actions.send(Action::SetTags {
+                server: e.server,
+                id: e.id,
+                tags,
+            });
+        } else if cancel {
+            self.editing = None;
+        }
+    }
+
     /// Servers announcing themselves over mDNS that are not added yet.
     #[cfg(target_os = "linux")]
     fn discovered_servers(&mut self, ui: &mut egui::Ui, m: &Model) {
@@ -229,6 +305,7 @@ impl Window {
                 let _ = self.actions.send(Action::RemoveServer(server.to_owned()));
             }
         });
+        self.note_editor(ui, server);
         match m.exported.get(server) {
             Some(Err(e)) => {
                 ui.colored_label(self.palette.amber, format!("Cannot reach server: {e}"));
@@ -278,11 +355,16 @@ impl Window {
                             }
                             (true, self.palette.amber, note)
                         }
-                        None => (
-                            false,
-                            ui.visuals().weak_text_color(),
-                            row.used_elsewhere().unwrap_or_default(),
-                        ),
+                        None => {
+                            let mut note = row.local_note().unwrap_or_default();
+                            if let Some(busy) = row.used_elsewhere() {
+                                if !note.is_empty() {
+                                    note.push_str(" · ");
+                                }
+                                note.push_str(&busy);
+                            }
+                            (false, ui.visuals().weak_text_color(), note)
+                        }
                     };
                     dot(ui, color, filled);
                     ui.label(RichText::new(row.id).strong());
@@ -312,12 +394,39 @@ impl Window {
                         ),
                     };
                     let busy = row.used_elsewhere().is_some();
-                    let button = ui
-                        .add_enabled(!busy, egui::Button::new(label))
-                        .on_disabled_hover_text("Another client is using this device");
-                    if button.clicked() {
-                        let _ = self.actions.send(action);
-                    }
+                    ui.horizontal(|ui| {
+                        let button = ui
+                            .add_enabled(!busy, egui::Button::new(label))
+                            .on_disabled_hover_text("Another client is using this device");
+                        if button.clicked() {
+                            let _ = self.actions.send(action);
+                        }
+                        if ui
+                            .small_button("Note…")
+                            .on_hover_text("Add a local note or tags")
+                            .clicked()
+                        {
+                            let (note, tags) = match row.status {
+                                Some(s) => (
+                                    s.annotation.clone().unwrap_or_default(),
+                                    s.tags.join(", "),
+                                ),
+                                None => match row.annotation {
+                                    Some(a) => (
+                                        a.note.clone().unwrap_or_default(),
+                                        a.tags.join(", "),
+                                    ),
+                                    None => (String::new(), String::new()),
+                                },
+                            };
+                            self.editing = Some(NoteEditor {
+                                server: server.to_owned(),
+                                id: row.id.to_owned(),
+                                note,
+                                tags,
+                            });
+                        }
+                    });
                     ui.end_row();
                 }
             });

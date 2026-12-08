@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use farplug::ipc::{self, DeviceState, DeviceStatus, Request, Status};
+use farplug::ipc::{self, DeviceAnnotation, DeviceState, DeviceStatus, Request, Status};
 use farplug::paths::Paths;
 #[cfg(not(target_os = "macos"))]
 use farplug::Server;
@@ -49,6 +49,16 @@ pub enum Action {
         server: String,
         alias: Option<String>,
     },
+    SetNote {
+        server: String,
+        id: String,
+        note: Option<String>,
+    },
+    SetTags {
+        server: String,
+        id: String,
+        tags: Vec<String>,
+    },
 }
 
 /// One line of a server's device table.
@@ -57,9 +67,18 @@ pub struct Row<'a> {
     pub exported: Option<&'a ExportedDevice>,
     pub status: Option<&'a DeviceStatus>,
     pub info: Option<&'a DeviceInfo>,
+    /// The local note and tags, if the agent has any for this device.
+    pub annotation: Option<&'a DeviceAnnotation>,
 }
 
 impl Row<'_> {
+    /// The local note and tags as one line, attached or not.
+    pub fn local_note(&self) -> Option<String> {
+        self.annotation
+            .map(DeviceAnnotation::display)
+            .filter(|s| !s.is_empty())
+    }
+
     /// The label from the server's config, if it sets one.
     #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     pub fn label(&self) -> Option<&str> {
@@ -110,6 +129,11 @@ impl Model {
             Some(Ok(s)) => s.devices.iter().filter(|d| d.server == server).collect(),
             _ => Vec::new(),
         };
+        let annotations: Vec<&DeviceAnnotation> = match &self.agent {
+            Some(Ok(s)) => s.annotations.iter().filter(|a| a.server == server).collect(),
+            _ => Vec::new(),
+        };
+        let annotation = |id: &str| annotations.iter().copied().find(|a| a.id == id);
         let mut rows: Vec<Row> = match self.exported.get(server) {
             Some(Ok(devs)) => devs
                 .iter()
@@ -118,6 +142,7 @@ impl Model {
                     exported: Some(d),
                     status: statuses.iter().copied().find(|s| s.id == d.device.busid),
                     info: None,
+                    annotation: annotation(&d.device.busid),
                 })
                 .collect(),
             _ => Vec::new(),
@@ -129,6 +154,7 @@ impl Model {
                     exported: None,
                     status: Some(s),
                     info: None,
+                    annotation: annotation(&s.id),
                 });
             }
         }
@@ -198,6 +224,16 @@ pub fn spawn(
                 Some(Action::AddServer(server)) => Request::AddServer { server },
                 Some(Action::RemoveServer(server)) => Request::RemoveServer { server },
                 Some(Action::SetAlias { server, alias }) => Request::SetAlias { server, alias },
+                Some(Action::SetNote { server, id, note }) => Request::SetNote {
+                    server: Some(server),
+                    device: id,
+                    note,
+                },
+                Some(Action::SetTags { server, id, tags }) => Request::SetTags {
+                    server: Some(server),
+                    device: id,
+                    tags,
+                },
             };
             let is_action = req != Request::Status;
             let result = ipc::call(&paths, req);
@@ -374,6 +410,7 @@ mod tests {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         }));
         m.exported.insert(
             "gw:3240".into(),

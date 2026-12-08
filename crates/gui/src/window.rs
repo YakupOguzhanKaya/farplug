@@ -253,13 +253,23 @@ impl Window {
             .show(ui, |ui| {
                 for row in rows {
                     let (filled, color, note) = match row.status {
-                        Some(s) if s.state == DeviceState::Attached => (
-                            true,
-                            self.palette.green,
-                            s.note.clone().unwrap_or_else(|| "attached".into()),
-                        ),
+                        Some(s) if s.state == DeviceState::Attached => {
+                            let note = s.display_note();
+                            (
+                                true,
+                                self.palette.green,
+                                if note.is_empty() {
+                                    "attached".into()
+                                } else {
+                                    note
+                                },
+                            )
+                        }
                         Some(s) => {
-                            let mut note = s.note.clone().unwrap_or_else(|| "connecting".into());
+                            let mut note = s.display_note();
+                            if note.is_empty() {
+                                note = "connecting".into();
+                            }
                             if let (DeviceState::Retrying, Some(secs)) = (s.state, s.retry_in) {
                                 if s.attempts > 0 {
                                     note.push_str(&format!(", attempt {}", s.attempts));

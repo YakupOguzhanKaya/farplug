@@ -4,6 +4,7 @@
 mod instance;
 mod launch;
 mod model;
+mod notify;
 mod theme;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 mod tray;

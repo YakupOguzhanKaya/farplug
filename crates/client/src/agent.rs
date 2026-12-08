@@ -27,12 +27,31 @@ struct Saved {
     devices: Vec<SavedDevice>,
     #[serde(default)]
     aliases: BTreeMap<String, String>,
+    #[serde(default)]
+    annotations: Vec<SavedAnnotation>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct SavedDevice {
     server: String,
     id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SavedAnnotation {
+    server: String,
+    id: String,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+/// A local note and tags, kept even while the device is detached.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Annotation {
+    note: Option<String>,
+    tags: Vec<String>,
 }
 
 struct Worker {
@@ -50,6 +69,7 @@ pub struct Agent {
 struct Inner {
     servers: Vec<String>,
     aliases: BTreeMap<String, String>,
+    annotations: BTreeMap<Key, Annotation>,
     workers: BTreeMap<Key, Worker>,
 }
 
@@ -183,6 +203,19 @@ impl Agent {
             inner: Mutex::new(Inner {
                 servers: saved.servers,
                 aliases: saved.aliases,
+                annotations: saved
+                    .annotations
+                    .into_iter()
+                    .map(|a| {
+                        (
+                            (a.server, a.id),
+                            Annotation {
+                                note: a.note,
+                                tags: a.tags,
+                            },
+                        )
+                    })
+                    .collect(),
                 workers: BTreeMap::new(),
             }),
         };
@@ -217,6 +250,7 @@ impl Agent {
                 let s = Server::parse(&server)?.to_string();
                 inner.servers.retain(|x| *x != s);
                 inner.aliases.remove(&s);
+                inner.annotations.retain(|(server, _), _| *server != s);
                 let keys: Vec<Key> = inner.workers.keys().filter(|k| k.0 == s).cloned().collect();
                 for k in keys {
                     self.stop(&mut inner, &k);
@@ -242,6 +276,31 @@ impl Agent {
                         inner.aliases.insert(s, a.to_owned());
                     }
                 }
+                self.save(&inner)?;
+            }
+            Request::SetNote {
+                server,
+                device,
+                note,
+            } => {
+                let key = key_for(&inner, server, &device)?;
+                let note = note.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+                if let Some(note) = &note {
+                    if note.chars().count() > 500 {
+                        bail!("a note can be at most 500 characters");
+                    }
+                }
+                set_annotation(&mut inner.annotations, key, |a| a.note = note);
+                self.save(&inner)?;
+            }
+            Request::SetTags {
+                server,
+                device,
+                tags,
+            } => {
+                let key = key_for(&inner, server, &device)?;
+                let tags = normalize_tags(tags)?;
+                set_annotation(&mut inner.annotations, key, |a| a.tags = tags);
                 self.save(&inner)?;
             }
             Request::Attach { server, devices } => {
@@ -299,6 +358,7 @@ impl Agent {
             attempts: 0,
             retry_in: None,
             since: Some(unix_secs()),
+            ..Default::default()
         }));
         let (backend, stop2, status2) = (self.backend.clone(), stop.clone(), status.clone());
         let handle = thread::spawn(move || {
@@ -347,6 +407,16 @@ impl Agent {
                     id: id.clone(),
                 })
                 .collect(),
+            annotations: inner
+                .annotations
+                .iter()
+                .map(|((server, id), a)| SavedAnnotation {
+                    server: server.clone(),
+                    id: id.clone(),
+                    note: a.note.clone(),
+                    tags: a.tags.clone(),
+                })
+                .collect(),
         };
         write_atomic(&self.state_path, &serde_json::to_vec_pretty(&saved)?, false)
     }
@@ -377,10 +447,62 @@ fn status(inner: &Inner) -> Status {
         aliases: inner.aliases.clone(),
         devices: inner
             .workers
-            .values()
-            .map(|w| w.status.lock().unwrap().clone())
+            .iter()
+            .map(|(key, w)| {
+                let mut s = w.status.lock().unwrap().clone();
+                if let Some(a) = inner.annotations.get(key) {
+                    s.annotation = a.note.clone();
+                    s.tags = a.tags.clone();
+                }
+                s
+            })
             .collect(),
     }
+}
+
+/// Which device a note or tag belongs to. Without a server, the device must
+/// be attached from exactly one.
+fn key_for(inner: &Inner, server: Option<String>, device: &str) -> Result<Key> {
+    if let Some(server) = server {
+        return Ok((Server::parse(&server)?.to_string(), device.to_owned()));
+    }
+    let mut matching = inner.workers.keys().filter(|(_, id)| id == device);
+    match (matching.next(), matching.next()) {
+        (Some(key), None) => Ok(key.clone()),
+        (None, _) => bail!("{device} is not attached; pass --server to name its server"),
+        (Some(_), Some(_)) => bail!("{device} is attached from more than one server; pass --server"),
+    }
+}
+
+fn set_annotation(map: &mut BTreeMap<Key, Annotation>, key: Key, edit: impl FnOnce(&mut Annotation)) {
+    let annotation = map.entry(key.clone()).or_default();
+    edit(annotation);
+    if annotation.note.is_none() && annotation.tags.is_empty() {
+        map.remove(&key);
+    }
+}
+
+fn normalize_tags(tags: Vec<String>) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in tags {
+        let tag = tag.trim().to_ascii_lowercase();
+        if tag.is_empty() {
+            continue;
+        }
+        if tag.chars().count() > 32 {
+            bail!("a tag can be at most 32 characters");
+        }
+        if !tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            bail!("tags may only contain letters, digits, '-' and '_': {tag:?}");
+        }
+        if !out.contains(&tag) {
+            out.push(tag);
+        }
+    }
+    if out.len() > 8 {
+        bail!("a device can have at most 8 tags");
+    }
+    Ok(out)
 }
 
 #[cfg(windows)]
@@ -513,6 +635,69 @@ mod tests {
                 devices: vec!["zigbee".into()],
             })
             .is_err());
+        agent.shutdown();
+    }
+
+    #[test]
+    fn notes_and_tags_stay_with_the_device() {
+        let (_dir, paths, backend) = setup();
+        let agent = Agent::new(backend.clone(), &paths).unwrap();
+        agent
+            .handle(Request::Attach {
+                server: "gw".into(),
+                devices: vec!["zigbee".into()],
+            })
+            .unwrap();
+        wait_until(&agent, |s| s.devices[0].state == DeviceState::Attached);
+
+        let s = agent
+            .handle(Request::SetNote {
+                server: None,
+                device: "zigbee".into(),
+                note: Some(" Zigbee coordinator for HA ".into()),
+            })
+            .unwrap();
+        assert_eq!(
+            s.devices[0].annotation.as_deref(),
+            Some("Zigbee coordinator for HA")
+        );
+        let s = agent
+            .handle(Request::SetTags {
+                server: None,
+                device: "zigbee".into(),
+                tags: vec!["Home".into(), "home".into(), "zigbee".into()],
+            })
+            .unwrap();
+        assert_eq!(s.devices[0].tags, ["home", "zigbee"]);
+        assert!(agent
+            .handle(Request::SetTags {
+                server: None,
+                device: "zigbee".into(),
+                tags: vec!["not a tag".into()],
+            })
+            .is_err());
+
+        agent
+            .handle(Request::Detach {
+                server: None,
+                devices: vec!["zigbee".into()],
+            })
+            .unwrap();
+        agent.shutdown();
+
+        let agent = Agent::new(backend, &paths).unwrap();
+        agent
+            .handle(Request::Attach {
+                server: "gw".into(),
+                devices: vec!["zigbee".into()],
+            })
+            .unwrap();
+        let s = wait_until(&agent, |s| s.devices[0].state == DeviceState::Attached);
+        assert_eq!(
+            s.devices[0].annotation.as_deref(),
+            Some("Zigbee coordinator for HA")
+        );
+        assert_eq!(s.devices[0].tags, ["home", "zigbee"]);
         agent.shutdown();
     }
 

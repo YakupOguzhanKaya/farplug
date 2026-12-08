@@ -55,6 +55,19 @@ enum Cmd {
     /// Print a report for troubleshooting and sharing: versions, the agent's
     /// view, how each server resolves, and why devices are retrying.
     Diag,
+    /// Remember a note about a device, shown in status and the GUI.
+    Note {
+        device: String,
+        /// The note; without it, the note is removed.
+        text: Option<String>,
+    },
+    /// Set the tags of a device, shown in status and the GUI.
+    Tag {
+        device: String,
+        /// Lowercase letters, digits, '-' and '_'; without any, all are
+        /// removed.
+        tags: Vec<String>,
+    },
     /// Give a server a name to show instead of its address, and to use with
     /// --server.
     Alias {
@@ -143,6 +156,22 @@ fn main() -> Result<()> {
         }
         Cmd::Status => print_status(&ipc::call(&paths, Request::Status)?),
         Cmd::Diag => diag(&paths, cli.server.as_deref()),
+        Cmd::Note { device, text } => print_status(&ipc::call(
+            &paths,
+            Request::SetNote {
+                server: named_server(&paths, &cli.server)?,
+                device,
+                note: text,
+            },
+        )?),
+        Cmd::Tag { device, tags } => print_status(&ipc::call(
+            &paths,
+            Request::SetTags {
+                server: named_server(&paths, &cli.server)?,
+                device,
+                tags,
+            },
+        )?),
         Cmd::Alias {
             server: s,
             name,
@@ -160,6 +189,14 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Agent => agent::run(paths),
+    }
+}
+
+/// The --server option resolved through aliases, if it was given.
+fn named_server(paths: &Paths, name: &Option<String>) -> Result<Option<String>> {
+    match name {
+        Some(name) => Ok(Some(resolve_alias(paths, name)?.to_string())),
+        None => Ok(None),
     }
 }
 
@@ -255,7 +292,7 @@ fn print_status(s: &Status) -> Result<()> {
             d.state.to_string(),
             d.port.map_or("-".into(), |p| p.to_string()),
             retry,
-            d.note.clone().unwrap_or_default(),
+            d.display_note(),
         ]);
     }
     print_table(&rows);

@@ -47,6 +47,19 @@ pub enum Request {
         server: String,
         alias: Option<String>,
     },
+    /// A local note to show for a device; None removes it. Without a server,
+    /// the device must be attached from exactly one.
+    SetNote {
+        server: Option<String>,
+        device: String,
+        note: Option<String>,
+    },
+    /// Local tags to show for a device; an empty list removes them.
+    SetTags {
+        server: Option<String>,
+        device: String,
+        tags: Vec<String>,
+    },
     /// What a server exports, fetched by the agent (macOS restricts which
     /// programs may reach the local network; the root agent is exempt).
     Exports {
@@ -111,6 +124,31 @@ pub struct DeviceStatus {
     /// easy to spot.
     #[serde(default)]
     pub since: Option<u64>,
+    /// A local note the user gave this device, such as "Zigbee coordinator
+    /// for HA". Never sent to the server.
+    #[serde(default)]
+    pub annotation: Option<String>,
+    /// Local tags for this device; lowercase, no spaces.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl DeviceStatus {
+    /// Everything shown about a device beyond its address and state: the
+    /// user's note and tags, then what the agent has to say.
+    pub fn display_note(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(note) = &self.annotation {
+            parts.push(note.clone());
+        }
+        if !self.tags.is_empty() {
+            parts.push(format!("[{}]", self.tags.join(", ")));
+        }
+        if let Some(note) = &self.note {
+            parts.push(note.clone());
+        }
+        parts.join(" · ")
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -47,6 +47,19 @@ pub enum Request {
         server: String,
         alias: Option<String>,
     },
+    /// A local note to show for a device; None removes it. Without a server,
+    /// the device must be attached from exactly one.
+    SetNote {
+        server: Option<String>,
+        device: String,
+        note: Option<String>,
+    },
+    /// Local tags to show for a device; an empty list removes them.
+    SetTags {
+        server: Option<String>,
+        device: String,
+        tags: Vec<String>,
+    },
     /// What a server exports, fetched by the agent (macOS restricts which
     /// programs may reach the local network; the root agent is exempt).
     Exports {
@@ -91,7 +104,7 @@ impl Status {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceStatus {
     pub server: String,
     pub id: String,
@@ -101,11 +114,47 @@ pub struct DeviceStatus {
     /// device can be used, if that is not simply as a USB device.
     #[serde(alias = "error")]
     pub note: Option<String>,
+    /// Consecutive failed attempts so far; zero once attached.
+    #[serde(default)]
+    pub attempts: u32,
+    /// Seconds until the next attempt, while retrying.
+    #[serde(default)]
+    pub retry_in: Option<u64>,
+    /// When the state last changed (Unix seconds), so a stuck attachment is
+    /// easy to spot.
+    #[serde(default)]
+    pub since: Option<u64>,
+    /// A local note the user gave this device, such as "Zigbee coordinator
+    /// for HA". Never sent to the server.
+    #[serde(default)]
+    pub annotation: Option<String>,
+    /// Local tags for this device; lowercase, no spaces.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+impl DeviceStatus {
+    /// Everything shown about a device beyond its address and state: the
+    /// user's note and tags, then what the agent has to say.
+    pub fn display_note(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(note) = &self.annotation {
+            parts.push(note.clone());
+        }
+        if !self.tags.is_empty() {
+            parts.push(format!("[{}]", self.tags.join(", ")));
+        }
+        if let Some(note) = &self.note {
+            parts.push(note.clone());
+        }
+        parts.join(" · ")
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceState {
+    #[default]
     Connecting,
     Attached,
     Retrying,

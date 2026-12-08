@@ -5,6 +5,8 @@ pub mod agent;
 #[cfg(unix)]
 pub mod auth;
 pub mod backend;
+#[cfg(target_os = "linux")]
+pub mod discover;
 #[cfg(unix)]
 pub mod hid;
 #[cfg(unix)]
@@ -16,6 +18,8 @@ mod linux;
 pub mod macinput;
 #[cfg(target_os = "linux")]
 mod mdns;
+#[cfg(target_os = "linux")]
+mod resolved;
 pub mod paths;
 #[cfg(unix)]
 pub mod serial;

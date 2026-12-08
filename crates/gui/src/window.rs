@@ -119,6 +119,8 @@ impl eframe::App for Window {
                     self.new_server.clear();
                 }
             });
+            #[cfg(target_os = "linux")]
+            self.discovered_servers(ui, &m);
             ui.separator();
 
             let servers = m.servers();
@@ -139,6 +141,42 @@ impl eframe::App for Window {
 }
 
 impl Window {
+    /// Servers announcing themselves over mDNS that are not added yet.
+    #[cfg(target_os = "linux")]
+    fn discovered_servers(&mut self, ui: &mut egui::Ui, m: &Model) {
+        let known = m.servers();
+        let new: Vec<&farplug::discover::Found> = m
+            .discovered
+            .iter()
+            .filter(|f| match farplug::Server::parse(&f.address()) {
+                Ok(s) => !known.contains(&s.to_string()),
+                Err(_) => false,
+            })
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        egui::CollapsingHeader::new(format!("Found on this network ({})", new.len()))
+            .default_open(true)
+            .show(ui, |ui| {
+                for f in new {
+                    ui.horizontal(|ui| {
+                        match &f.version {
+                            Some(v) => ui.label(format!("{} — {} (v{v})", f.name, f.address())),
+                            None => ui.label(format!("{} — {}", f.name, f.address())),
+                        };
+                        if ui
+                            .small_button("Add")
+                            .on_hover_text("Show this server's devices")
+                            .clicked()
+                        {
+                            let _ = self.actions.send(Action::AddServer(f.address()));
+                        }
+                    });
+                }
+            });
+    }
+
     fn server_section(&mut self, ui: &mut egui::Ui, m: &Model, server: &str) {
         let editing = matches!(&self.renaming, Some((s, _)) if s == server);
         ui.horizontal(|ui| {
@@ -215,16 +253,31 @@ impl Window {
             .show(ui, |ui| {
                 for row in rows {
                     let (filled, color, note) = match row.status {
-                        Some(s) if s.state == DeviceState::Attached => (
-                            true,
-                            self.palette.green,
-                            s.note.clone().unwrap_or_else(|| "attached".into()),
-                        ),
-                        Some(s) => (
-                            true,
-                            self.palette.amber,
-                            s.note.clone().unwrap_or_else(|| "connecting".into()),
-                        ),
+                        Some(s) if s.state == DeviceState::Attached => {
+                            let note = s.display_note();
+                            (
+                                true,
+                                self.palette.green,
+                                if note.is_empty() {
+                                    "attached".into()
+                                } else {
+                                    note
+                                },
+                            )
+                        }
+                        Some(s) => {
+                            let mut note = s.display_note();
+                            if note.is_empty() {
+                                note = "connecting".into();
+                            }
+                            if let (DeviceState::Retrying, Some(secs)) = (s.state, s.retry_in) {
+                                if s.attempts > 0 {
+                                    note.push_str(&format!(", attempt {}", s.attempts));
+                                }
+                                note.push_str(&format!(", next in {secs}s"));
+                            }
+                            (true, self.palette.amber, note)
+                        }
                         None => (
                             false,
                             ui.visuals().weak_text_color(),

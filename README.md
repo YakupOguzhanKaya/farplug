@@ -126,12 +126,29 @@ devices attached through disconnects and re-attaches them after a reboot,
 until you detach them. The CLI only gives it orders:
 
 ```sh
+farplug discover                   # servers announcing themselves over mDNS
 farplug --server usbgw.local list
 farplug --server usbgw.local attach zigbee
 farplug status
 farplug detach zigbee
 farplug alias usbgw.local garage   # then: farplug --server garage list
+farplug note zigbee "Zigbee coordinator for HA"   # local note, in status and the GUI
+farplug tag zigbee home lab                       # local tags
 ```
+
+Notes and tags are stored by the agent (`state.json`), never sent to the
+server, and stay with the device across detach, reconnect and reboot. Without
+`--server`, the device id must be attached from exactly one server.
+
+The server announces itself over mDNS (`_farplug._tcp`), so `farplug discover`
+and the GUI's "Found on this network" list find servers you have not typed in
+yet. Discovery is on by default; a network where mDNS does not work changes
+nothing, because addresses still work.
+
+If something does not connect, `farplug diag` prints a report you can share:
+versions, the agent's view, how each server resolves, and why devices are
+retrying (attempts, backoff, last error). On the server, `farplugd diag` shows
+the config and what every configured device is doing right now.
 
 Or use the GUI: `farplug-gui` opens a window listing your servers and their
 devices, with an Attach/Detach button for each. `farplug-gui --tray` puts an
@@ -143,6 +160,10 @@ to start at login on Linux and Windows desktops. On Linux it needs a panel
 with StatusNotifierItem support: Waybar, KDE, XFCE, or GNOME with the
 AppIndicator extension. The GUI is only a remote: closing it leaves devices
 attached.
+
+The GUI and tray send a desktop notification when a device attaches after
+retrying, or when an attached device loses its connection (Linux and macOS;
+`FARPLUG_NOTIFY=0` turns them off).
 
 On Windows there is no service. The agent runs in your session, and the GUI
 starts it if it is not running.

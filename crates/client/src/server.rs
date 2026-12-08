@@ -73,7 +73,8 @@ impl Server {
         }
     }
 
-    fn resolve(&self) -> Result<Vec<SocketAddr>> {
+    /// Every address this server resolves to, in the order to try them.
+    pub fn resolve(&self) -> Result<Vec<SocketAddr>> {
         #[cfg(target_os = "linux")]
         if crate::mdns::is_mdns_name(&self.host) {
             return match crate::mdns::resolve(&self.host, self.port, MDNS_TIMEOUT) {
@@ -81,10 +82,31 @@ impl Server {
                 // /etc/hosts or a DNS server may still know the name.
                 Err(e) => self
                     .resolve_system()
+                    .or_else(|_| crate::resolved::lookup(&self.host, self.port))
                     .map_err(|_| e.context(format!("resolving {}", self.host))),
             };
         }
-        self.resolve_system()
+        match self.resolve_system() {
+            Ok(addrs) => Ok(addrs),
+            Err(e) => {
+                // A bare name is how a host is usually typed, while mDNS
+                // publishes it as <name>.local.
+                #[cfg(target_os = "linux")]
+                if Self::is_single_label(&self.host) {
+                    let name = format!("{}.local", self.host);
+                    if let Ok(addrs) = crate::mdns::resolve(&name, self.port, MDNS_TIMEOUT) {
+                        return Ok(addrs);
+                    }
+                }
+                // The static musl client cannot load NSS plugins, so names
+                // only systemd-resolved knows never reach getaddrinfo.
+                #[cfg(target_os = "linux")]
+                if let Ok(addrs) = crate::resolved::lookup(&self.host, self.port) {
+                    return Ok(addrs);
+                }
+                Err(e)
+            }
+        }
     }
 
     fn resolve_system(&self) -> Result<Vec<SocketAddr>> {
@@ -92,6 +114,13 @@ impl Server {
             .to_socket_addrs()
             .with_context(|| format!("resolving {}", self.host))?
             .collect())
+    }
+
+    /// Bare names are what people type; mDNS publishes the same host as
+    /// `<name>.local`, and a local resolver may add another domain.
+    #[cfg(target_os = "linux")]
+    fn is_single_label(host: &str) -> bool {
+        !host.is_empty() && !host.contains('.') && !host.contains(':')
     }
 
     /// What the server exports right now.
@@ -127,6 +156,16 @@ mod tests {
         assert_eq!(p("[::1]:4000"), ("::1".into(), 4000));
         assert!(Server::parse("usbgw:http").is_err());
         assert!(Server::parse(":3240").is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spots_bare_hostnames() {
+        assert!(Server::is_single_label("proxmox"));
+        assert!(!Server::is_single_label("proxmox.local"));
+        assert!(!Server::is_single_label("10.0.0.2"));
+        assert!(!Server::is_single_label("::1"));
+        assert!(!Server::is_single_label(""));
     }
 
     #[test]

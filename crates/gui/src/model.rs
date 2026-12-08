@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use farplug::ipc::{self, DeviceStatus, Request, Status};
+use farplug::ipc::{self, DeviceState, DeviceStatus, Request, Status};
 use farplug::paths::Paths;
 #[cfg(not(target_os = "macos"))]
 use farplug::Server;
@@ -25,6 +25,12 @@ pub struct Model {
     pub exported: BTreeMap<String, Result<Vec<ExportedDevice>, String>>,
     /// Per server: labels and usage; missing for servers older than 0.3.2.
     pub info: BTreeMap<String, ServerInfo>,
+    /// Servers announcing themselves on the local network.
+    #[cfg(target_os = "linux")]
+    pub discovered: Vec<farplug::discover::Found>,
+    /// The state each device was in on the previous poll, to notice changes
+    /// worth telling the user about.
+    states: BTreeMap<(String, String), DeviceState>,
     pub last_error: Option<String>,
 }
 
@@ -195,10 +201,40 @@ pub fn spawn(
             };
             let is_action = req != Request::Status;
             let result = ipc::call(&paths, req);
+            let mut notices: Vec<(String, String)> = Vec::new();
             {
                 let mut m = m.lock().unwrap();
                 match result {
                     Ok(s) => {
+                        for d in &s.devices {
+                            let key = (d.server.clone(), d.id.clone());
+                            let who = s
+                                .aliases
+                                .get(&d.server)
+                                .cloned()
+                                .unwrap_or_else(|| d.server.clone());
+                            match (m.states.get(&key), d.state) {
+                                (
+                                    Some(DeviceState::Retrying | DeviceState::Connecting),
+                                    DeviceState::Attached,
+                                ) => notices.push((
+                                    format!("{} attached", d.id),
+                                    format!("from {who}"),
+                                )),
+                                (Some(DeviceState::Attached), DeviceState::Retrying) => {
+                                    notices.push((
+                                        format!("{} disconnected", d.id),
+                                        format!("from {who}; reconnecting"),
+                                    ))
+                                }
+                                _ => {}
+                            }
+                        }
+                        m.states = s
+                            .devices
+                            .iter()
+                            .map(|d| ((d.server.clone(), d.id.clone()), d.state))
+                            .collect();
                         m.agent = Some(Ok(s));
                         if is_action {
                             m.last_error = None;
@@ -209,6 +245,9 @@ pub fn spawn(
                 }
             }
             r();
+            for (summary, body) in notices {
+                crate::notify::send(&summary, &body);
+            }
             action = match rx.recv_timeout(AGENT_POLL) {
                 Ok(a) => Some(a),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -216,6 +255,27 @@ pub fn spawn(
             };
         }
     });
+
+    #[cfg(target_os = "linux")]
+    {
+        let (m, r) = (model.clone(), repaint.clone());
+        thread::spawn(move || loop {
+            match farplug::discover::browse(Duration::from_secs(5)) {
+                Ok(found) => {
+                    let changed = {
+                        let mut m = m.lock().unwrap();
+                        let changed = m.discovered != found;
+                        m.discovered = found;
+                        changed
+                    };
+                    if changed {
+                        r();
+                    }
+                }
+                Err(_) => thread::sleep(Duration::from_secs(30)),
+            }
+        });
+    }
 
     let (m, r) = (model.clone(), repaint);
     thread::spawn(move || {
@@ -303,6 +363,7 @@ mod tests {
                     state: DeviceState::Attached,
                     port: Some(1),
                     note: None,
+                    ..Default::default()
                 },
                 DeviceStatus {
                     server: "gw:3240".into(),
@@ -310,6 +371,7 @@ mod tests {
                     state: DeviceState::Retrying,
                     port: None,
                     note: Some("no such device".into()),
+                    ..Default::default()
                 },
             ],
         }));

@@ -200,14 +200,14 @@ fn named_server(paths: &Paths, name: &Option<String>) -> Result<Option<String>> 
     }
 }
 
-/// A server's address, looking `name` up among the agent's aliases first.
+/// A server's address, looking `name` up among the agent's aliases first,
+/// then `~/.ssh/config`, which the agent cannot read itself.
 fn resolve_alias(paths: &Paths, name: &str) -> Result<Server> {
-    if let Ok(status) = ipc::call(paths, Request::Status) {
-        if let Some(s) = status.server_named(name) {
-            return Server::parse(s);
-        }
-    }
-    Server::parse(name)
+    let known = ipc::call(paths, Request::Status)
+        .ok()
+        .and_then(|status| status.server_named(name).map(str::to_owned));
+    let server = Server::parse(known.as_deref().unwrap_or(name))?;
+    Ok(server.canonical().unwrap_or(server))
 }
 
 fn list(server: &Server) -> Result<()> {

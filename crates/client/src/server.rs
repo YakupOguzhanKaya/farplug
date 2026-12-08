@@ -73,8 +73,31 @@ impl Server {
         }
     }
 
+    /// The host `ssh` would use for this name, when `~/.ssh/config` names
+    /// one. The CLI and GUI hand this over because the agent runs as root and
+    /// cannot see the user's file.
+    pub fn canonical(&self) -> Option<Self> {
+        let host = crate::sshconfig::hostname(&self.host)?;
+        (host != self.host).then_some(Self {
+            host,
+            port: self.port,
+        })
+    }
+
     /// Every address this server resolves to, in the order to try them.
     pub fn resolve(&self) -> Result<Vec<SocketAddr>> {
+        if let Some(server) = self.canonical() {
+            return server.resolve_direct().with_context(|| {
+                format!(
+                    "resolving {} ({}, from ~/.ssh/config)",
+                    server.host, self.host
+                )
+            });
+        }
+        self.resolve_direct()
+    }
+
+    fn resolve_direct(&self) -> Result<Vec<SocketAddr>> {
         #[cfg(target_os = "linux")]
         if crate::mdns::is_mdns_name(&self.host) {
             return match crate::mdns::resolve(&self.host, self.port, MDNS_TIMEOUT) {

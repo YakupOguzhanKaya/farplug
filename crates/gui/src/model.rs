@@ -194,6 +194,15 @@ fn fetch(_: &Paths, server: &str) -> Fetched {
     (devices, info)
 }
 
+/// The host `ssh` would use, so the root agent never sees an alias that only
+/// exists in the user's `~/.ssh/config`.
+fn canonical(server: String) -> String {
+    match farplug::Server::parse(&server) {
+        Ok(s) => s.canonical().map(|c| c.to_string()).unwrap_or(server),
+        Err(_) => server,
+    }
+}
+
 /// Starts the background threads; `repaint` is called whenever the model
 /// changes.
 pub fn spawn(
@@ -214,23 +223,30 @@ pub fn spawn(
             let req = match action.take() {
                 None => Request::Status,
                 Some(Action::Attach { server, id }) => Request::Attach {
-                    server,
+                    server: canonical(server),
                     devices: vec![id],
                 },
                 Some(Action::Detach { server, id }) => Request::Detach {
-                    server: Some(server),
+                    server: Some(canonical(server)),
                     devices: vec![id],
                 },
-                Some(Action::AddServer(server)) => Request::AddServer { server },
-                Some(Action::RemoveServer(server)) => Request::RemoveServer { server },
-                Some(Action::SetAlias { server, alias }) => Request::SetAlias { server, alias },
+                Some(Action::AddServer(server)) => Request::AddServer {
+                    server: canonical(server),
+                },
+                Some(Action::RemoveServer(server)) => Request::RemoveServer {
+                    server: canonical(server),
+                },
+                Some(Action::SetAlias { server, alias }) => Request::SetAlias {
+                    server: canonical(server),
+                    alias,
+                },
                 Some(Action::SetNote { server, id, note }) => Request::SetNote {
-                    server: Some(server),
+                    server: Some(canonical(server)),
                     device: id,
                     note,
                 },
                 Some(Action::SetTags { server, id, tags }) => Request::SetTags {
-                    server: Some(server),
+                    server: Some(canonical(server)),
                     device: id,
                     tags,
                 },

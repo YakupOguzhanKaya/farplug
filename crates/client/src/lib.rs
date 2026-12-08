@@ -25,6 +25,7 @@ pub mod paths;
 pub mod serial;
 pub mod server;
 pub mod supervisor;
+mod sshconfig;
 #[cfg(unix)]
 mod user;
 pub mod userhost;

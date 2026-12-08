@@ -1,4 +1,5 @@
 mod add;
+mod advertise;
 mod config;
 mod exports;
 mod sysfs;
@@ -110,6 +111,9 @@ fn serve(config: &Path, sysfs: Sysfs, listen: Option<String>) -> Result<()> {
     let addr = listen.unwrap_or_else(|| cfg.listen.clone());
     let listener = TcpListener::bind(&addr).with_context(|| format!("listening on {addr}"))?;
     info!(%addr, "listening");
+    // Best-effort: clients can still connect by address when mDNS is not
+    // available.
+    let _advertised = advertise::start(listener.local_addr()?.port());
 
     let exports = Arc::new(Mutex::new(Exports::new(cfg, sysfs)));
     exports.lock().unwrap().reconcile()?;

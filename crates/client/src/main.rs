@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -24,6 +25,12 @@ struct Cli {
 enum Cmd {
     /// Show the devices a server exports.
     List,
+    /// Find farplug servers on the local network over mDNS.
+    Discover {
+        /// How long to listen, in seconds.
+        #[arg(long, default_value_t = 3)]
+        timeout: u64,
+    },
     /// Attach devices through the agent and keep them attached, including
     /// after a reboot, until detached.
     Attach {
@@ -80,6 +87,10 @@ fn main() -> Result<()> {
     };
     match cli.cmd {
         Cmd::List => list(&server()?),
+        #[cfg(target_os = "linux")]
+        Cmd::Discover { timeout } => discover_servers(Duration::from_secs(timeout)),
+        #[cfg(not(target_os = "linux"))]
+        Cmd::Discover { .. } => bail!("service discovery is not implemented on this platform yet"),
         Cmd::Attach {
             devices,
             foreground: true,
@@ -181,6 +192,37 @@ fn list(server: &Server) -> Result<()> {
         ]);
     }
     print_table(&rows);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn discover_servers(timeout: Duration) -> Result<()> {
+    let found = farplug::discover::browse(timeout)?;
+    if found.is_empty() {
+        println!(
+            "no farplug servers answered in {}s; is farplugd running on this network?",
+            timeout.as_secs()
+        );
+        return Ok(());
+    }
+    let mut rows = vec![row(["NAME", "ADDRESSES", "PORT", "VERSION"])];
+    for f in &found {
+        rows.push(vec![
+            f.name.clone(),
+            f.addresses
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+            f.port.to_string(),
+            f.version.clone().unwrap_or_default(),
+        ]);
+    }
+    print_table(&rows);
+    println!(
+        "\nUse one with --server, e.g. `farplug --server {} list`.",
+        found[0].address()
+    );
     Ok(())
 }
 

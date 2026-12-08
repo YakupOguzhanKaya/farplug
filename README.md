@@ -126,12 +126,18 @@ devices attached through disconnects and re-attaches them after a reboot,
 until you detach them. The CLI only gives it orders:
 
 ```sh
+farplug discover                   # servers announcing themselves over mDNS
 farplug --server usbgw.local list
 farplug --server usbgw.local attach zigbee
 farplug status
 farplug detach zigbee
 farplug alias usbgw.local garage   # then: farplug --server garage list
 ```
+
+The server announces itself over mDNS (`_farplug._tcp`), so `farplug discover`
+and the GUI's "Found on this network" list find servers you have not typed in
+yet. Discovery is on by default; a network where mDNS does not work changes
+nothing, because addresses still work.
 
 If something does not connect, `farplug diag` prints a report you can share:
 versions, the agent's view, how each server resolves, and why devices are

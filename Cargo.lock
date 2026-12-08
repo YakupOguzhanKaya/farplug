@@ -1330,6 +1330,7 @@ dependencies = [
  "clap",
  "ctrlc",
  "farplug-usbip",
+ "mdns-sd",
  "serde",
  "socket2 0.5.10",
  "tempfile",

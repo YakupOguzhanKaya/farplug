@@ -119,6 +119,8 @@ impl eframe::App for Window {
                     self.new_server.clear();
                 }
             });
+            #[cfg(target_os = "linux")]
+            self.discovered_servers(ui, &m);
             ui.separator();
 
             let servers = m.servers();
@@ -139,6 +141,42 @@ impl eframe::App for Window {
 }
 
 impl Window {
+    /// Servers announcing themselves over mDNS that are not added yet.
+    #[cfg(target_os = "linux")]
+    fn discovered_servers(&mut self, ui: &mut egui::Ui, m: &Model) {
+        let known = m.servers();
+        let new: Vec<&farplug::discover::Found> = m
+            .discovered
+            .iter()
+            .filter(|f| match farplug::Server::parse(&f.address()) {
+                Ok(s) => !known.contains(&s.to_string()),
+                Err(_) => false,
+            })
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        egui::CollapsingHeader::new(format!("Found on this network ({})", new.len()))
+            .default_open(true)
+            .show(ui, |ui| {
+                for f in new {
+                    ui.horizontal(|ui| {
+                        match &f.version {
+                            Some(v) => ui.label(format!("{} — {} (v{v})", f.name, f.address())),
+                            None => ui.label(format!("{} — {}", f.name, f.address())),
+                        };
+                        if ui
+                            .small_button("Add")
+                            .on_hover_text("Show this server's devices")
+                            .clicked()
+                        {
+                            let _ = self.actions.send(Action::AddServer(f.address()));
+                        }
+                    });
+                }
+            });
+    }
+
     fn server_section(&mut self, ui: &mut egui::Ui, m: &Model, server: &str) {
         let editing = matches!(&self.renaming, Some((s, _)) if s == server);
         ui.horizontal(|ui| {

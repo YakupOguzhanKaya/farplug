@@ -5,6 +5,8 @@ pub mod agent;
 #[cfg(unix)]
 pub mod auth;
 pub mod backend;
+#[cfg(target_os = "linux")]
+pub mod discover;
 #[cfg(unix)]
 pub mod hid;
 #[cfg(unix)]

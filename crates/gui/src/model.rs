@@ -25,6 +25,9 @@ pub struct Model {
     pub exported: BTreeMap<String, Result<Vec<ExportedDevice>, String>>,
     /// Per server: labels and usage; missing for servers older than 0.3.2.
     pub info: BTreeMap<String, ServerInfo>,
+    /// Servers announcing themselves on the local network.
+    #[cfg(target_os = "linux")]
+    pub discovered: Vec<farplug::discover::Found>,
     pub last_error: Option<String>,
 }
 
@@ -216,6 +219,27 @@ pub fn spawn(
             };
         }
     });
+
+    #[cfg(target_os = "linux")]
+    {
+        let (m, r) = (model.clone(), repaint.clone());
+        thread::spawn(move || loop {
+            match farplug::discover::browse(Duration::from_secs(5)) {
+                Ok(found) => {
+                    let changed = {
+                        let mut m = m.lock().unwrap();
+                        let changed = m.discovered != found;
+                        m.discovered = found;
+                        changed
+                    };
+                    if changed {
+                        r();
+                    }
+                }
+                Err(_) => thread::sleep(Duration::from_secs(30)),
+            }
+        });
+    }
 
     let (m, r) = (model.clone(), repaint);
     thread::spawn(move || {

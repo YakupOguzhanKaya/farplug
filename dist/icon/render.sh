@@ -23,9 +23,13 @@ done
 convert "$TMP"/app16.png "$TMP"/app24.png "$TMP"/app32.png "$TMP"/app48.png \
     "$TMP"/app64.png "$TMP"/app256.png farplug.ico
 
-# The macOS app bundle's icon.
-for s in 128 512 1024; do
-    rsvg-convert -w $s -h $s farplug.svg -o "$TMP/app$s.png"
+# The macOS app bundle's icon. Apple's template draws the rounded square at
+# 824/1024 of the canvas; drawn full-bleed it looks bigger than every other
+# icon in the Dock.
+for s in 16 32 128 256 512 1024; do
+    inner=$(( (s * 824 + 512) / 1024 ))
+    rsvg-convert -w $inner -h $inner farplug.svg -o "$TMP/mac-inner$s.png"
+    convert "$TMP/mac-inner$s.png" -background none -gravity center -extent ${s}x$s "$TMP/mac$s.png"
 done
-png2icns farplug.icns "$TMP"/app16.png "$TMP"/app32.png "$TMP"/app128.png \
-    "$TMP"/app256.png "$TMP"/app512.png "$TMP"/app1024.png >/dev/null
+png2icns farplug.icns "$TMP"/mac16.png "$TMP"/mac32.png "$TMP"/mac128.png \
+    "$TMP"/mac256.png "$TMP"/mac512.png "$TMP"/mac1024.png >/dev/null

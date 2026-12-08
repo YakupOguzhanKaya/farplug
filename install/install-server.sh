@@ -118,3 +118,26 @@ if [ -d /run/systemd/system ]; then
 else
     echo "no systemd detected; run $PREFIX/bin/farplugd --config $CONFDIR/config.toml yourself"
 fi
+
+# The installer does not change firewall rules, but a silently closed port
+# is the most common reason clients cannot connect, so say what to run.
+check_firewall() {
+    if command -v ufw >/dev/null 2>&1 &&
+        sudo ufw status 2>/dev/null | grep -q '^Status: active'; then
+        if ! sudo ufw status 2>/dev/null | grep -q '^3240/tcp'; then
+            echo
+            echo "warning: ufw is active and does not allow the USB/IP port. Run:"
+            echo "       sudo ufw allow 3240/tcp"
+        fi
+        return
+    fi
+    if command -v firewall-cmd >/dev/null 2>&1 &&
+        [ "$(sudo firewall-cmd --state 2>/dev/null)" = running ]; then
+        if ! sudo firewall-cmd --query-port=3240/tcp >/dev/null 2>&1; then
+            echo
+            echo "warning: firewalld is running and does not allow the USB/IP port. Run:"
+            echo "       sudo firewall-cmd --permanent --add-port=3240/tcp && sudo firewall-cmd --reload"
+        fi
+    fi
+}
+check_firewall

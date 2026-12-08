@@ -1,8 +1,6 @@
 <p align="center">
-  <img src="dist/icon/farplug.svg" width="88" alt="farplug">
+  <img src="docs/banner.svg" width="880" alt="farplug — USB is a short cable. farplug makes it as long as your network.">
 </p>
-
-<h1 align="center">farplug</h1>
 
 <p align="center">
   <a href="https://github.com/YakupOguzhanKaya/farplug/releases/latest"><img src="https://img.shields.io/github/v/release/YakupOguzhanKaya/farplug" alt="latest release"></a>
@@ -12,12 +10,10 @@
 </p>
 
 <p align="center">
-  <strong>USB is a short cable. farplug makes it as long as your network.</strong>
-</p>
-
-<p align="center">
   <img src="docs/screenshot.png" width="720" alt="farplug's window: a server named garage with an attached Zigbee stick and a note">
 </p>
+
+<p align="center"><sub>farplug-gui: one server, one stick, note included.</sub></p>
 
 Plug the dongles into the Linux box that stays on, then use them from the
 laptop, the desktop, or the machine in the garage — as if they were plugged in
@@ -45,9 +41,9 @@ disconnect, and re-attach when it is back.
 
 | | Server | Client |
 |---|---|---|
-| Linux | working | working |
-| Windows | — | written, not yet tested (x64 and ARM64, uses [usbip-win2] 0.9.8.1) |
-| macOS | — | serial adapters and keyboards/mice only, not yet tested on a Mac |
+| 🐧 Linux | ✅ working | ✅ working |
+| 🪟 Windows | — | 🧪 written, not yet tested (x64 and ARM64, uses [usbip-win2] 0.9.8.1) |
+| 🍎 macOS | — | 🧪 serial adapters and keyboards/mice only, not yet tested on a Mac |
 
 macOS has no USB/IP driver, so the mac client drives the devices it supports
 itself, with an Accessibility permission for keyboards and mice. What works
@@ -122,6 +118,8 @@ disconnects and re-attaches them after a reboot, until you detach them.
 
 ![farplug --server garage list, attach zigbee, and status, in a terminal](docs/demo.gif)
 
+<sub>`list` → `attach` → `status`, for real.</sub>
+
 ```sh
 farplug discover                   # servers announcing themselves over mDNS
 farplug --server usbgw.local list
@@ -142,8 +140,10 @@ button per device.
 device; `--tray` adds a tray icon with a checkbox per device, colored green
 when attached, amber while reconnecting, grey when idle. The tray starts at
 login on Linux and Windows desktops, and on Linux needs a StatusNotifierItem
-panel (Waybar, KDE, XFCE, or GNOME with AppIndicator). The GUI and tray are
-only a remote: closing them leaves devices attached.
+panel (Waybar, KDE, XFCE, or GNOME with AppIndicator).
+
+> [!NOTE]
+> The GUI and tray are only a remote: closing them leaves devices attached.
 
 On Linux, members of the `farplug` group control the agent without `sudo`; the
 client installer adds you. `farplug attach --foreground` attaches without the
@@ -193,9 +193,11 @@ without editing the config.
 
 ## Known limits
 
-- **No encryption or authentication**, by design. It is meant for a trusted
-  home network; use Tailscale or WireGuard to reach it from elsewhere. Do not
-  expose port 3240 to the internet.
+> [!WARNING]
+> **No encryption or authentication**, by design. It is meant for a trusted
+> home network; use Tailscale or WireGuard to reach it from elsewhere. Do not
+> expose port 3240 to the internet.
+
 - **One client per device.** A second import is refused while it is in use.
 - **Hubs are never exported**, only the devices behind them.
 
@@ -215,3 +217,5 @@ cut by pushing a tag: `git tag v0.4.0 && git push origin v0.4.0`.
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
+
+<p align="center"><sub>No cloud, no accounts. Just USB/IP and a shell prompt.</sub></p>

@@ -118,6 +118,7 @@ impl Server {
 
     /// Bare names are what people type; mDNS publishes the same host as
     /// `<name>.local`, and a local resolver may add another domain.
+    #[cfg(target_os = "linux")]
     fn is_single_label(host: &str) -> bool {
         !host.is_empty() && !host.contains('.') && !host.contains(':')
     }
@@ -157,6 +158,7 @@ mod tests {
         assert!(Server::parse(":3240").is_err());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn spots_bare_hostnames() {
         assert!(Server::is_single_label("proxmox"));

@@ -39,6 +39,24 @@ as_root() {
     if [ -w "$PREFIX/bin" ]; then "$@"; else sudo "$@"; fi
 }
 
+# launchctl bootout returns before the old job is gone, and a bootstrap in that
+# window fails with "5: Input/output error", leaving the service unloaded.
+relaunch() { # <domain> <plist> [sudo]
+    domain=$1 plist=$2 run=${3:-}
+    label=$(basename "$plist" .plist)
+    $run launchctl bootout "$domain/$label" 2>/dev/null || true
+    i=0
+    while $run launchctl print "$domain/$label" >/dev/null 2>&1 && [ $i -lt 50 ]; do
+        sleep 0.2; i=$((i + 1))
+    done
+    i=0
+    until $run launchctl bootstrap "$domain" "$plist"; do
+        i=$((i + 1))
+        [ $i -lt 5 ] || { echo "could not start $label; run: ${run:+$run }launchctl bootstrap $domain $plist" >&2; exit 1; }
+        sleep 1
+    done
+}
+
 uninstall_macos() {
     launchctl bootout "gui/$(id -u)/com.farplug.tray" 2>/dev/null || true
     rm -f "$HOME/Library/LaunchAgents/com.farplug.tray.plist"
@@ -174,8 +192,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
     sed "s|/usr/local/bin/farplug|$PREFIX/bin/farplug|" "$SRC/com.farplug.agent.plist" \
         | sudo tee "$DAEMON" >/dev/null
     sudo chown root:wheel "$DAEMON" && sudo chmod 644 "$DAEMON"
-    sudo launchctl bootout system/com.farplug.agent 2>/dev/null || true
-    sudo launchctl bootstrap system "$DAEMON"
+    relaunch system "$DAEMON" sudo
 
     APPS=/Applications
     [ -w "$APPS" ] || APPS="$HOME/Applications"
@@ -190,8 +207,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
     TRAY="$HOME/Library/LaunchAgents/com.farplug.tray.plist"
     mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
     sed -e "s|@APP@|$APPS/farplug.app|g" -e "s|@HOME@|$HOME|g" "$SRC/com.farplug.tray.plist" > "$TRAY"
-    launchctl bootout "gui/$(id -u)/com.farplug.tray" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$TRAY"
+    relaunch "gui/$(id -u)" "$TRAY"
 
     echo "installed $APPS/farplug.app; the farplug agent and menu-bar icon are running"
     echo "serial adapters attach as serial ports linked at /var/run/farplug/serial/<id>;"

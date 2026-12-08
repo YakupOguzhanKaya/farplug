@@ -351,11 +351,16 @@ impl Window {
                             }
                             (true, self.palette.amber, note)
                         }
-                        None => (
-                            false,
-                            ui.visuals().weak_text_color(),
-                            row.used_elsewhere().unwrap_or_default(),
-                        ),
+                        None => {
+                            let mut note = row.local_note().unwrap_or_default();
+                            if let Some(busy) = row.used_elsewhere() {
+                                if !note.is_empty() {
+                                    note.push_str(" · ");
+                                }
+                                note.push_str(&busy);
+                            }
+                            (false, ui.visuals().weak_text_color(), note)
+                        }
                     };
                     dot(ui, color, filled);
                     ui.label(RichText::new(row.id).strong());
@@ -402,7 +407,13 @@ impl Window {
                                     s.annotation.clone().unwrap_or_default(),
                                     s.tags.join(", "),
                                 ),
-                                None => (String::new(), String::new()),
+                                None => match row.annotation {
+                                    Some(a) => (
+                                        a.note.clone().unwrap_or_default(),
+                                        a.tags.join(", "),
+                                    ),
+                                    None => (String::new(), String::new()),
+                                },
                             };
                             self.editing = Some(NoteEditor {
                                 server: server.to_owned(),

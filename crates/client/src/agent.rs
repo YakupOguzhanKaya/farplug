@@ -13,7 +13,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
-use crate::ipc::{self, DeviceState, DeviceStatus, Request, Status};
+use crate::ipc::{self, DeviceAnnotation, DeviceState, DeviceStatus, Request, Status};
 use crate::paths::Paths;
 use crate::supervisor::{keep_attached, Progress};
 use crate::{Backend, Server};
@@ -455,6 +455,16 @@ fn status(inner: &Inner) -> Status {
                     s.tags = a.tags.clone();
                 }
                 s
+            })
+            .collect(),
+        annotations: inner
+            .annotations
+            .iter()
+            .map(|((server, id), a)| DeviceAnnotation {
+                server: server.clone(),
+                id: id.clone(),
+                note: a.note.clone(),
+                tags: a.tags.clone(),
             })
             .collect(),
     }

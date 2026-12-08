@@ -85,6 +85,35 @@ pub struct Status {
     /// Server -> the name the user gave it.
     #[serde(default)]
     pub aliases: BTreeMap<String, String>,
+    /// Notes and tags for every device that has them, attached or not.
+    #[serde(default)]
+    pub annotations: Vec<DeviceAnnotation>,
+}
+
+/// A local note and tags, kept by the agent even while the device is not
+/// attached, so the GUI can show them next to the server's device list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceAnnotation {
+    pub server: String,
+    pub id: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl DeviceAnnotation {
+    /// The note and tags as one line.
+    pub fn display(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(note) = &self.note {
+            parts.push(note.clone());
+        }
+        if !self.tags.is_empty() {
+            parts.push(format!("[{}]", self.tags.join(", ")));
+        }
+        parts.join(" · ")
+    }
 }
 
 impl Status {

@@ -100,7 +100,11 @@ fn view(m: &Model) -> View {
             let state = r.status.map(|s| s.state);
             any |= state.is_some();
             retrying |= matches!(state, Some(DeviceState::Retrying | DeviceState::Connecting));
-            let name = match r.status.and_then(|s| s.annotation.as_deref()) {
+            let note = r
+                .status
+                .and_then(|s| s.annotation.as_deref())
+                .or_else(|| r.annotation.and_then(|a| a.note.as_deref()));
+            let name = match note {
                 Some(note) => format!("{} — {note}", r.label().unwrap_or(r.id)),
                 None => r.label().unwrap_or(r.id).to_owned(),
             };

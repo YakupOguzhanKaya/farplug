@@ -16,6 +16,8 @@ mod linux;
 pub mod macinput;
 #[cfg(target_os = "linux")]
 mod mdns;
+#[cfg(target_os = "linux")]
+mod resolved;
 pub mod paths;
 #[cfg(unix)]
 pub mod serial;

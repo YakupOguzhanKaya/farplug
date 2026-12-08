@@ -136,6 +136,10 @@ farplug note zigbee "Zigbee coordinator for HA"   # local note, in status and th
 farplug tag zigbee home lab                       # local tags
 ```
 
+Server names that exist only in `~/.ssh/config` work too: a `Host garage`
+block with a `HostName` is rewritten to that host by the CLI and GUI, since
+the agent runs as root and cannot read the user's file.
+
 Notes and tags are stored by the agent (`state.json`), never sent to the
 server, and stay with the device across detach, reconnect and reboot. Without
 `--server`, the device id must be attached from exactly one server. In the GUI,

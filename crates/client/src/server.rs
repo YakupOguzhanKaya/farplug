@@ -73,7 +73,8 @@ impl Server {
         }
     }
 
-    fn resolve(&self) -> Result<Vec<SocketAddr>> {
+    /// Every address this server resolves to, in the order to try them.
+    pub fn resolve(&self) -> Result<Vec<SocketAddr>> {
         #[cfg(target_os = "linux")]
         if crate::mdns::is_mdns_name(&self.host) {
             return match crate::mdns::resolve(&self.host, self.port, MDNS_TIMEOUT) {

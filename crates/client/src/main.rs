@@ -5,7 +5,7 @@ use std::thread;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 
-use farplug::ipc::{self, Request, Status};
+use farplug::ipc::{self, DeviceState, Request, Status};
 use farplug::paths::Paths;
 use farplug::{agent, backend, supervisor, Server};
 use farplug_usbip::DeviceInfo;
@@ -45,6 +45,9 @@ enum Cmd {
     Check,
     /// Show what the agent is keeping attached.
     Status,
+    /// Print a report for troubleshooting and sharing: versions, the agent's
+    /// view, how each server resolves, and why devices are retrying.
+    Diag,
     /// Give a server a name to show instead of its address, and to use with
     /// --server.
     Alias {
@@ -128,6 +131,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Status => print_status(&ipc::call(&paths, Request::Status)?),
+        Cmd::Diag => diag(&paths, cli.server.as_deref()),
         Cmd::Alias {
             server: s,
             name,
@@ -197,19 +201,156 @@ fn print_status(s: &Status) -> Result<()> {
         println!("no devices attached");
         return Ok(());
     }
-    let mut rows = vec![row(["SERVER", "DEVICE", "STATE", "PORT", "NOTE"])];
+    let mut rows = vec![row(["SERVER", "DEVICE", "STATE", "PORT", "RETRY", "NOTE"])];
     for d in &s.devices {
+        let retry = match (d.state, d.retry_in) {
+            (DeviceState::Retrying, Some(secs)) => format!("{} in {secs}s", d.attempts),
+            _ => "-".into(),
+        };
         rows.push(vec![
             s.display(&d.server),
             d.id.clone(),
             d.state.to_string(),
             d.port.map_or("-".into(), |p| p.to_string()),
+            retry,
             d.note.clone().unwrap_or_default(),
         ]);
     }
     print_table(&rows);
     Ok(())
 }
+
+/// Prints a report instead of failing: the point is to show what is broken.
+fn diag(paths: &Paths, server: Option<&str>) -> Result<()> {
+    let mut lines = vec![
+        format!(
+            "farplug {} ({} {})",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+        format!("agent socket: {}", paths.endpoint.display()),
+        format!("agent state: {}", paths.state.display()),
+        format!(
+            "retry: {}s at first, doubling to {}s; watching every {}s",
+            supervisor::INITIAL_BACKOFF.as_secs(),
+            supervisor::MAX_BACKOFF.as_secs(),
+            supervisor::WATCH_INTERVAL.as_secs()
+        ),
+    ];
+    match ipc::call(paths, Request::Status) {
+        Err(e) => lines.push(format!("agent: not reachable: {e:#}")),
+        Ok(status) => {
+            lines.push("agent: running".into());
+            let mut servers = status.servers.clone();
+            if let Some(name) = server {
+                let s = match status.server_named(name) {
+                    Some(known) => known.to_owned(),
+                    None => Server::parse(name)?.to_string(),
+                };
+                if !servers.contains(&s) {
+                    servers.push(s);
+                }
+            }
+            if servers.is_empty() {
+                lines.push("servers: none".into());
+            }
+            for s in &servers {
+                match Server::parse(s).and_then(|sv| sv.resolve()) {
+                    Ok(addrs) => lines.push(format!(
+                        "server {}: resolves to {}",
+                        status.display(s),
+                        addrs
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                    Err(e) => lines.push(format!("server {}: {e:#}", status.display(s))),
+                }
+            }
+            if status.devices.is_empty() {
+                lines.push("devices: none".into());
+            }
+            for d in &status.devices {
+                let mut line = format!(
+                    "device {} on {}: {}",
+                    d.id,
+                    status.display(&d.server),
+                    d.state
+                );
+                if let Some(since) = d.since {
+                    line.push_str(&format!(" for {}", ago(since)));
+                }
+                if d.state == DeviceState::Retrying {
+                    line.push_str(&format!(
+                        " ({} attempt{}, {}s until the next)",
+                        d.attempts,
+                        if d.attempts == 1 { "" } else { "s" },
+                        d.retry_in.unwrap_or(0)
+                    ));
+                }
+                if let Some(note) = &d.note {
+                    line.push_str(&format!(": {note}"));
+                }
+                lines.push(line);
+            }
+        }
+    }
+    match backend::check() {
+        Ok(()) => lines.push("backend: ok".into()),
+        Err(e) => lines.push(format!("backend: {e:#}")),
+    }
+    resolver_hints(&mut lines);
+    println!("{}", lines.join("\n"));
+    Ok(())
+}
+
+/// "12s", "5m", "3h": how long ago a state change was, without a date library.
+fn ago(unix: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let secs = now.saturating_sub(unix);
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{}h", secs / 3600)
+    }
+}
+
+/// Where the name resolver looks, which explains most "resolving …" failures.
+#[cfg(target_os = "linux")]
+fn resolver_hints(lines: &mut Vec<String>) {
+    let resolved = std::path::Path::new("/run/systemd/resolve").exists();
+    lines.push(format!(
+        "systemd-resolved: {}",
+        if resolved { "running" } else { "not detected" }
+    ));
+    let Ok(text) = std::fs::read_to_string("/etc/resolv.conf") else {
+        return;
+    };
+    let values = |key: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|l| l.trim().strip_prefix(key))
+            .map(|rest| rest.trim().to_owned())
+            .filter(|rest| !rest.is_empty())
+            .collect()
+    };
+    let nameservers = values("nameserver");
+    if !nameservers.is_empty() {
+        lines.push(format!("nameservers: {}", nameservers.join(", ")));
+    }
+    let search = values("search");
+    if !search.is_empty() {
+        lines.push(format!("search domains: {}", search.join(", ")));
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn resolver_hints(_: &mut Vec<String>) {}
 
 fn row<const N: usize>(cells: [&str; N]) -> Vec<String> {
     cells.map(str::to_owned).to_vec()
@@ -251,9 +392,7 @@ fn foreground(server: Server, ids: Vec<String>) -> Result<()> {
         .into_iter()
         .map(|id| {
             let (server, backend, stop) = (server.clone(), backend.clone(), stop.clone());
-            thread::spawn(move || {
-                supervisor::keep_attached(&server, &id, &*backend, &stop, &|_, _, _| {})
-            })
+            thread::spawn(move || supervisor::keep_attached(&server, &id, &*backend, &stop, &|_| {}))
         })
         .collect();
     for w in workers {

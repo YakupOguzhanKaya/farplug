@@ -133,6 +133,11 @@ farplug detach zigbee
 farplug alias usbgw.local garage   # then: farplug --server garage list
 ```
 
+If something does not connect, `farplug diag` prints a report you can share:
+versions, the agent's view, how each server resolves, and why devices are
+retrying (attempts, backoff, last error). On the server, `farplugd diag` shows
+the config and what every configured device is doing right now.
+
 Or use the GUI: `farplug-gui` opens a window listing your servers and their
 devices, with an Attach/Detach button for each. `farplug-gui --tray` puts an
 icon in the system tray with a checkbox per device; its color is green when

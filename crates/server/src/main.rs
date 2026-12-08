@@ -61,6 +61,9 @@ enum Cmd {
     /// Validate the config and show which device each entry would export.
     /// A running server applies config changes on its own.
     Check,
+    /// Print a report for troubleshooting and sharing: versions, the config,
+    /// and what every configured device is doing right now.
+    Diag,
     /// Give devices back to this machine's own drivers. Clients using them
     /// are disconnected; a running server re-exports them on its next poll.
     Release {
@@ -92,6 +95,7 @@ fn main() -> Result<()> {
             &mut std::io::stdout(),
         ),
         Cmd::Release { devices } => release(&cli.config, &sysfs, &devices),
+        Cmd::Diag => diag(&cli.config, &sysfs),
     }
 }
 
@@ -351,6 +355,97 @@ fn scan(sysfs: &Sysfs) -> Result<()> {
     table::print(&rows);
     println!("\nRun `sudo farplugd add` to pick devices to export.");
     Ok(())
+}
+
+/// Prints a report instead of failing: the point is to show what is wrong.
+fn diag(config: &Path, sysfs: &Sysfs) -> Result<()> {
+    println!(
+        "farplugd {} ({} {})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    println!("config: {}", config.display());
+    println!("sysfs: {}", sysfs.root().display());
+    println!(
+        "usbip-host: {}",
+        if sysfs.usbip_host_loaded() {
+            "loaded"
+        } else {
+            "not loaded"
+        }
+    );
+    let cfg = match Config::load(config) {
+        Ok(c) => {
+            println!(
+                "config: valid, {} device(s), listen {}",
+                c.device.len(),
+                c.listen
+            );
+            Some(c)
+        }
+        Err(e) => {
+            println!("config: invalid: {e:#}");
+            None
+        }
+    };
+    let devices = match sysfs.scan() {
+        Ok(d) => {
+            println!("usb devices: {}", d.len());
+            Some(d)
+        }
+        Err(e) => {
+            println!("usb devices: cannot scan: {e:#}");
+            None
+        }
+    };
+    let (Some(cfg), Some(devices)) = (cfg, devices) else {
+        return Ok(());
+    };
+    if cfg.device.is_empty() && !cfg.export_all {
+        println!("exports: none configured");
+    }
+    for (id, want) in &cfg.device {
+        let found = exports::candidates(want, &devices);
+        let line = match found.as_slice() {
+            [] => "not plugged in".to_owned(),
+            [d] => format!(
+                "{} {:04x}:{:04x} {} ({})",
+                d.busid,
+                d.vendor_id,
+                d.product_id,
+                d.description(),
+                export_state(d, sysfs)
+            ),
+            many => format!(
+                "{} devices match; add a serial or port matcher",
+                many.len()
+            ),
+        };
+        println!("export {id}: {line}");
+    }
+    if cfg.export_all {
+        let listed = cfg.device.len();
+        let unlisted = devices
+            .iter()
+            .filter(|d| !cfg.device.values().any(|want| want.matches(d)))
+            .count();
+        println!("export_all: on ({listed} entries, {unlisted} other device(s) auto-exported)");
+    }
+    Ok(())
+}
+
+fn export_state(d: &sysfs::SysDevice, sysfs: &Sysfs) -> &'static str {
+    if d.driver.as_deref() != Some(sysfs::USBIP_HOST) {
+        "on the host driver, not exported"
+    } else {
+        match sysfs.stub_status(&d.busid) {
+            Ok(StubStatus::Used) => "exported, in use",
+            Ok(StubStatus::Available) => "exported, available",
+            Ok(StubStatus::Error) => "exported, error (check usbip_status)",
+            Err(_) => "exported",
+        }
+    }
 }
 
 fn release(config: &std::path::Path, sysfs: &Sysfs, names: &[String]) -> Result<()> {

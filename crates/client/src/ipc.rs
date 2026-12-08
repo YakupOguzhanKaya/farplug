@@ -91,7 +91,7 @@ impl Status {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceStatus {
     pub server: String,
     pub id: String,
@@ -101,11 +101,22 @@ pub struct DeviceStatus {
     /// device can be used, if that is not simply as a USB device.
     #[serde(alias = "error")]
     pub note: Option<String>,
+    /// Consecutive failed attempts so far; zero once attached.
+    #[serde(default)]
+    pub attempts: u32,
+    /// Seconds until the next attempt, while retrying.
+    #[serde(default)]
+    pub retry_in: Option<u64>,
+    /// When the state last changed (Unix seconds), so a stuck attachment is
+    /// easy to spot.
+    #[serde(default)]
+    pub since: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceState {
+    #[default]
     Connecting,
     Attached,
     Retrying,

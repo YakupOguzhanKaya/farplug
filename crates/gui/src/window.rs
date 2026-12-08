@@ -220,11 +220,16 @@ impl Window {
                             self.palette.green,
                             s.note.clone().unwrap_or_else(|| "attached".into()),
                         ),
-                        Some(s) => (
-                            true,
-                            self.palette.amber,
-                            s.note.clone().unwrap_or_else(|| "connecting".into()),
-                        ),
+                        Some(s) => {
+                            let mut note = s.note.clone().unwrap_or_else(|| "connecting".into());
+                            if let (DeviceState::Retrying, Some(secs)) = (s.state, s.retry_in) {
+                                if s.attempts > 0 {
+                                    note.push_str(&format!(", attempt {}", s.attempts));
+                                }
+                                note.push_str(&format!(", next in {secs}s"));
+                            }
+                            (true, self.palette.amber, note)
+                        }
                         None => (
                             false,
                             ui.visuals().weak_text_color(),

@@ -113,6 +113,15 @@ impl Sysfs {
         Self { root: root.into() }
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Whether the `usbip-host` driver is there, loaded or built in.
+    pub fn usbip_host_loaded(&self) -> bool {
+        self.stub_dir().is_dir()
+    }
+
     fn devices_dir(&self) -> PathBuf {
         self.root.join("bus/usb/devices")
     }

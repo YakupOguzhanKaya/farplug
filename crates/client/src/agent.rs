@@ -15,7 +15,7 @@ use tracing::{debug, info, warn};
 
 use crate::ipc::{self, DeviceState, DeviceStatus, Request, Status};
 use crate::paths::Paths;
-use crate::supervisor::keep_attached;
+use crate::supervisor::{keep_attached, Progress};
 use crate::{Backend, Server};
 
 /// (normalized server, device id)
@@ -296,14 +296,22 @@ impl Agent {
             state: DeviceState::Connecting,
             port: None,
             note: None,
+            attempts: 0,
+            retry_in: None,
+            since: Some(unix_secs()),
         }));
         let (backend, stop2, status2) = (self.backend.clone(), stop.clone(), status.clone());
         let handle = thread::spawn(move || {
-            let report = |state, port, note| {
+            let report = |p: Progress| {
                 let mut s = status2.lock().unwrap();
-                s.state = state;
-                s.port = port;
-                s.note = note;
+                if s.state != p.state {
+                    s.since = Some(unix_secs());
+                }
+                s.state = p.state;
+                s.port = p.port;
+                s.note = p.note;
+                s.attempts = p.attempts;
+                s.retry_in = p.retry_in.map(|d| d.as_secs().max(1));
             };
             keep_attached(&server, &id, &*backend, &stop2, &report);
         });
@@ -355,6 +363,12 @@ impl Agent {
             let _ = w.handle.join();
         }
     }
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn status(inner: &Inner) -> Status {
@@ -478,6 +492,9 @@ mod tests {
         let bad = s.devices.iter().find(|d| d.id == "bad1").unwrap();
         assert_eq!(bad.state, DeviceState::Retrying);
         assert!(bad.note.as_deref().unwrap().contains("no such device"));
+        assert!(bad.attempts >= 1);
+        assert_eq!(bad.retry_in, Some(1));
+        assert!(bad.since.is_some());
 
         let saved = fs::read_to_string(&paths.state).unwrap();
         assert!(saved.contains("zigbee") && saved.contains("bad1"));

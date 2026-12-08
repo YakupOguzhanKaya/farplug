@@ -303,6 +303,7 @@ mod tests {
                     state: DeviceState::Attached,
                     port: Some(1),
                     note: None,
+                    ..Default::default()
                 },
                 DeviceStatus {
                     server: "gw:3240".into(),
@@ -310,6 +311,7 @@ mod tests {
                     state: DeviceState::Retrying,
                     port: None,
                     note: Some("no such device".into()),
+                    ..Default::default()
                 },
             ],
         }));

@@ -85,18 +85,20 @@ Both sides need the USB/IP kernel modules: `usbip-host` on the server and
 `vhci-hcd` on the client. Most distros ship them. On Debian or Ubuntu cloud
 images they are in `linux-modules-extra-$(uname -r)`.
 
-**Uninstall** with the same command plus `--uninstall`. Devices are detached
-(on a client) or given back to the machine (on the server) first. The server
-config and the client's saved servers and devices stay unless you also pass
-`--purge`:
+**Uninstall** with one script, whatever is installed: the server, the client,
+its agent and tray icon, on Linux, macOS or Windows. Devices are detached (on
+a client) or given back to the machine (on the server) first. The server
+config and saved servers and devices stay unless you pass `--purge`:
 
 ```sh
-curl -fsSL .../install-server.sh | sh -s -- --uninstall [--purge]
-curl -fsSL .../install-client.sh | sh -s -- --uninstall [--purge]
+curl -fsSL https://raw.githubusercontent.com/YakupOguzhanKaya/farplug/master/install/uninstall.sh | sh
+curl -fsSL .../install/uninstall.sh | sh -s -- --purge
 ```
 
-In PowerShell: `& ([scriptblock]::Create((irm <install-client.ps1 url>))) -Uninstall`.
-The usbip-win2 driver stays installed; remove it under Settings > Apps.
+On Windows the same `curl … | sh` line works from Git Bash; in PowerShell use
+`uninstall.ps1` (`& ([scriptblock]::Create((irm <uninstall.ps1 url>))) -Purge`
+to purge). The usbip-win2 driver stays; remove it under Settings > Apps.
+The installers' own `--uninstall` flags still work, and do the same.
 
 ## Set up
 

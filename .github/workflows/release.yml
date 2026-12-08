@@ -28,7 +28,7 @@ jobs:
           d=farplugd-${{ matrix.target }}
           mkdir -p "$d"
           cp target/${{ matrix.target }}/release/farplugd "$d/"
-          cp config.example.toml dist/farplugd.service install/install-server.sh README.md "$d/"
+          cp config.example.toml dist/farplugd.service install/install-server.sh install/uninstall.sh README.md "$d/"
           tar czf "$d.tar.gz" "$d"
           sha256sum "$d.tar.gz" > "$d.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
@@ -54,7 +54,7 @@ jobs:
           d=farplug-${{ matrix.target }}
           mkdir -p "$d"
           cp target/${{ matrix.target }}/release/farplug "$d/"
-          cp install/install-client.sh dist/farplug-agent.service README.md "$d/"
+          cp install/install-client.sh install/uninstall.sh dist/farplug-agent.service README.md "$d/"
           tar czf "$d.tar.gz" "$d"
           sha256sum "$d.tar.gz" > "$d.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
@@ -119,7 +119,7 @@ jobs:
           codesign --force --sign - --identifier io.github.yakupoguzhankaya.farplug.cli "$d/farplug"
           codesign --force --sign - "$d/farplug.app"
           codesign --verify --deep "$d/farplug.app"
-          cp install/install-client.sh dist/com.farplug.agent.plist dist/com.farplug.tray.plist README.md "$d/"
+          cp install/install-client.sh install/uninstall.sh dist/com.farplug.agent.plist dist/com.farplug.tray.plist README.md "$d/"
           tar czf "$d.tar.gz" "$d"
           shasum -a 256 "$d.tar.gz" > "$d.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
@@ -145,7 +145,7 @@ jobs:
         run: |
           $d = "farplug-${{ matrix.target }}"
           New-Item -ItemType Directory $d | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/farplug.exe, target/${{ matrix.target }}/release/farplug-gui.exe, README.md, install/install-client.ps1 $d
+          Copy-Item target/${{ matrix.target }}/release/farplug.exe, target/${{ matrix.target }}/release/farplug-gui.exe, README.md, install/install-client.ps1, install/uninstall.ps1 $d
           Compress-Archive -Path $d -DestinationPath "$d.zip"
           "$((Get-FileHash "$d.zip" -Algorithm SHA256).Hash.ToLower())  $d.zip" | Out-File -Encoding ascii "$d.zip.sha256"
       - uses: actions/upload-artifact@v4

@@ -37,8 +37,9 @@ if [ "$UNINSTALL" = 1 ]; then
     # give them back to this machine's own drivers.
     if [ -x "$PREFIX/bin/farplugd" ]; then
         for d in /sys/bus/usb/drivers/usbip-host/*-*; do
+            [ -e "$d" ] || continue
             busid=$(basename "$d")
-            case "$busid" in *:*|"*-*") continue ;; esac
+            case "$busid" in *:*) continue ;; esac
             sudo "$PREFIX/bin/farplugd" release "$busid" || true
         done
     fi

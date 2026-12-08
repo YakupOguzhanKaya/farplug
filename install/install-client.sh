@@ -107,6 +107,9 @@ case "$(uname -s)" in
         PS1="$(mktemp -d)/install-client.ps1"
         fetch -o "$PS1" "https://raw.githubusercontent.com/$REPO/${FARPLUG_BRANCH:-master}/install/install-client.ps1"
         if [ "$UNINSTALL" = 1 ]; then
+            if [ "$PURGE" = 1 ]; then
+                exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$PS1")" -Uninstall -Purge
+            fi
             exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$PS1")" -Uninstall
         fi
         exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$PS1")"

@@ -138,7 +138,8 @@ farplug tag zigbee home lab                       # local tags
 
 Notes and tags are stored by the agent (`state.json`), never sent to the
 server, and stay with the device across detach, reconnect and reboot. Without
-`--server`, the device id must be attached from exactly one server.
+`--server`, the device id must be attached from exactly one server. In the GUI,
+each device row has a **Note…** button that edits the same note and tags.
 
 The server announces itself over mDNS (`_farplug._tcp`), so `farplug discover`
 and the GUI's "Found on this network" list find servers you have not typed in

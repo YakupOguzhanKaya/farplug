@@ -49,6 +49,16 @@ pub enum Action {
         server: String,
         alias: Option<String>,
     },
+    SetNote {
+        server: String,
+        id: String,
+        note: Option<String>,
+    },
+    SetTags {
+        server: String,
+        id: String,
+        tags: Vec<String>,
+    },
 }
 
 /// One line of a server's device table.
@@ -198,6 +208,16 @@ pub fn spawn(
                 Some(Action::AddServer(server)) => Request::AddServer { server },
                 Some(Action::RemoveServer(server)) => Request::RemoveServer { server },
                 Some(Action::SetAlias { server, alias }) => Request::SetAlias { server, alias },
+                Some(Action::SetNote { server, id, note }) => Request::SetNote {
+                    server: Some(server),
+                    device: id,
+                    note,
+                },
+                Some(Action::SetTags { server, id, tags }) => Request::SetTags {
+                    server: Some(server),
+                    device: id,
+                    tags,
+                },
             };
             let is_action = req != Request::Status;
             let result = ipc::call(&paths, req);

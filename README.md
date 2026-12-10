@@ -29,6 +29,7 @@ within a few seconds.
 | Linux | working | working |
 | Windows | — | written, not yet tested on Windows (x64 and ARM64, uses [usbip-win2]) |
 | macOS | — | serial adapters and keyboards/mice only (see below), not yet tested on a Mac |
+| ESP32-S3 | written, not yet run on hardware (see [firmware](firmware/)) | — |
 
 On Windows, farplug drives the [usbip-win2] kernel driver, which is signed
 by Microsoft. Install usbip-win2 first; it was written against 0.9.8.1.

@@ -1,0 +1,83 @@
+# farplug on the ESP32-S3
+
+A farplug server that runs on a board instead of a Linux box. Plug a USB device
+into the board and the existing client attaches it over Wi-Fi:
+
+```sh
+farplug --server 192.168.2.50 attach usb
+```
+
+No client changes: the firmware speaks USB/IP, exports whatever is plugged in
+under the fixed busid `usb`, and lets the client's own driver handle the device.
+A printer, a flash drive and a serial adapter all take the same path — the
+firmware forwards URBs and never looks at classes or filesystems.
+
+## Why the fixed busid
+
+`vhci_hcd` on the client attaches to a busid. Since this server has one port,
+it always exports `usb`, so swapping the printer for a stick does not change
+anything the client has configured. When nothing is plugged in, the device list
+is empty and the client retries.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `esp32/main/usbip_proto.[ch]` | The USB/IP wire format. No ESP-IDF includes. |
+| `esp32/main/session.[ch]` | One session: device list, import, then URBs. No ESP-IDF includes. |
+| `esp32/main/usbdev.c` | `usb_host`: enumeration, interface claiming, URBs. |
+| `esp32/main/net.c` | Wi-Fi station and the listening socket. |
+| `esp32/host_test/` | The same session code built for Linux, with a fake device, so it can be tested against the real `usbip` tools. |
+
+## Testing without hardware
+
+```sh
+cd esp32/host_test
+make check        # wire-format checks
+make e2e          # import, GET_DESCRIPTOR, bulk round-trip against the mock
+make e2e-absent   # unplugged board: empty device list, refused import
+make e2e-asan     # both of the above under ASan and UBSan
+make              # then: ./mock_device & usbip list -r 127.0.0.1
+```
+
+`make e2e` is the interesting one: it drives the same bytes `vhci_hcd` sends,
+so a protocol mistake shows up before a board is involved.
+
+## Building the firmware
+
+Needs ESP-IDF v5.5 or newer.
+
+```sh
+. $IDF_PATH/export.sh
+idf.py set-target esp32s3
+idf.py menuconfig      # farplug -> Wi-Fi network name and password
+idf.py build flash monitor
+```
+
+A clean build of this tree on IDF v5.5 produces an 817 KB image, 34% of DIRAM,
+with no warnings. The Wi-Fi network and password come from `menuconfig`
+(`main/Kconfig.projbuild`); nothing is compiled into the source.
+
+`menuconfig` values live in `main/Kconfig.projbuild`. The defaults in
+`sdkconfig.defaults` assume the Super Mini: 4 MB flash, 2 MB quad PSRAM.
+
+## Wiring
+
+On a board like the Super Mini, the single USB-C port is the USB host: flash
+first, then plug the device in through a USB-C OTG adapter (male C to female A)
+and power the board from its `5V` pin. The USB-C side needs that adapter's CC
+resistor — the S3 has no USB-C role logic, so a plain C-to-C cable into a C-only
+device will leave it unpowered.
+
+VBUS for the device comes from the 5 V rail, not from the ESP32's pins. A stick
+draws little; a 2.5" spinning drive wants 500 mA plus.
+
+## Limits
+
+- One device, one client at a time. A second client is refused while the first
+  is attached.
+- Full speed only: the S3 has no high-speed USB PHY. Expect roughly 400 KB/s.
+- 2.4 GHz Wi-Fi only.
+- No authentication, like farplug itself: port 3240 belongs on a trusted LAN.
+- UNLINK is acknowledged but does not abort an in-flight transfer, because
+  transfers are executed synchronously inside the session.

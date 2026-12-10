@@ -126,6 +126,23 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    /* farplug's own info request: the client uses it for labels. */
+    uint8_t info[USBIP_OP_HEADER_LEN + 4 + 256];
+    memset(req, 0, sizeof(req));
+    usbip_put_op_header(req, OP_REQ_INFO, 0);
+    write_full(fd, req, USBIP_OP_HEADER_LEN);
+    read_full(fd, info, USBIP_OP_HEADER_LEN + 4);
+    CHECK(usbip_op_code(info) == OP_REP_INFO);
+    uint32_t info_len = usbip_get_u32(info + USBIP_OP_HEADER_LEN);
+    CHECK(info_len > 0 && info_len < sizeof(info) - USBIP_OP_HEADER_LEN - 4);
+    read_full(fd, info + USBIP_OP_HEADER_LEN + 4, info_len);
+    info[USBIP_OP_HEADER_LEN + 4 + info_len] = 0;
+    if (expect_absent) {
+        CHECK(strstr((char *)info + USBIP_OP_HEADER_LEN + 4, "\"devices\":[]") != NULL);
+    } else {
+        CHECK(strstr((char *)info + USBIP_OP_HEADER_LEN + 4, "\"id\":\"usb\"") != NULL);
+    }
+
     usbip_put_op_header(req, OP_REQ_IMPORT, 0);
     memcpy(req + USBIP_OP_HEADER_LEN, "usb", 3);
     write_full(fd, req, sizeof(req));

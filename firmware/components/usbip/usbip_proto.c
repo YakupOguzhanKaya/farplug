@@ -150,6 +150,17 @@ size_t usbip_encode_import(uint8_t *out, size_t cap, const usbip_export_t *devic
     return need;
 }
 
+size_t usbip_encode_info(uint8_t *out, size_t cap, const char *json, size_t json_len) {
+    size_t need = USBIP_OP_HEADER_LEN + 4 + json_len;
+    if (need > cap) {
+        return 0;
+    }
+    usbip_put_op_header(out, OP_REP_INFO, USBIP_STATUS_OK);
+    usbip_put_u32(out + USBIP_OP_HEADER_LEN, (uint32_t)json_len);
+    memcpy(out + USBIP_OP_HEADER_LEN + 4, json, json_len);
+    return need;
+}
+
 void usbip_decode_cmd_header(const uint8_t in[USBIP_CMD_HEADER_LEN],
                              usbip_cmd_header_t *h) {
     h->command = usbip_get_u32(in);

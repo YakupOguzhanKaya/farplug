@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
 #if defined(ESP_PLATFORM)
@@ -29,6 +30,32 @@ static int read_op_header(usbip_session_t *s, uint8_t header[USBIP_OP_HEADER_LEN
         return -1;
     }
     return 0;
+}
+
+/* farplug's own device description: the client uses it for labels and to show
+ * what a busid actually is. Stock peers never ask. */
+static void handle_info(usbip_session_t *s) {
+    static uint8_t reply[USBIP_OP_HEADER_LEN + 4 + 256];
+    usbip_export_t device;
+    memset(&device, 0, sizeof(device));
+
+    char json[224];
+    int n;
+    if (s->backend->describe(s->backend_ctx, &device)) {
+        n = snprintf(json, sizeof(json),
+                     "{\"version\":\"esp32\",\"devices\":[{\"id\":\"%s\","
+                     "\"description\":\"%04x:%04x\"}]}",
+                     s->busid, device.device.vendor_id, device.device.product_id);
+    } else {
+        n = snprintf(json, sizeof(json), "{\"version\":\"esp32\",\"devices\":[]}");
+    }
+    if (n <= 0) {
+        return;
+    }
+    size_t len = usbip_encode_info(reply, sizeof(reply), json, (size_t)n);
+    if (len > 0) {
+        s->io.write_full(s->io.ctx, reply, len);
+    }
 }
 
 static void handle_devlist(usbip_session_t *s) {
@@ -198,6 +225,9 @@ int usbip_serve(usbip_session_t *s) {
         switch (usbip_op_code(header)) {
         case OP_REQ_DEVLIST:
             handle_devlist(s);
+            break;
+        case OP_REQ_INFO:
+            handle_info(s);
             break;
         case OP_REQ_IMPORT: {
             int rc = wait_for_import(s);

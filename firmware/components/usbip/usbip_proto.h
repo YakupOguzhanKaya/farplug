@@ -23,6 +23,10 @@
 #define OP_REP_DEVLIST 0x0005u
 #define OP_REQ_IMPORT 0x8003u
 #define OP_REP_IMPORT 0x0003u
+/* farplug's own extension: what a server knows beyond the device list. Stock
+ * peers never send it. */
+#define OP_REQ_INFO 0x8f01u
+#define OP_REP_INFO 0x0f01u
 
 #define USBIP_BUSID_LEN 32
 #define USBIP_PATH_LEN 256
@@ -143,6 +147,10 @@ size_t usbip_encode_devlist(uint8_t *out, size_t cap, const usbip_export_t *devi
 /* Writes an OP_REP_IMPORT, with the device record when accepted. */
 size_t usbip_encode_import(uint8_t *out, size_t cap, const usbip_export_t *device,
                            uint32_t status);
+
+/* Writes a whole OP_REP_INFO, JSON included; returns its length, 0 if it does
+ * not fit. */
+size_t usbip_encode_info(uint8_t *out, size_t cap, const char *json, size_t json_len);
 
 /* Decodes the 48-byte header of a data-phase message. */
 void usbip_decode_cmd_header(const uint8_t in[USBIP_CMD_HEADER_LEN],

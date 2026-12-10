@@ -17,6 +17,7 @@
 
 #include "bridge.h"
 #include "config.h"
+#include "console.h"
 #include "http.h"
 #include "wifi.h"
 
@@ -41,5 +42,11 @@ void app_main(void) {
     }
 
     ESP_ERROR_CHECK(http_start(&cfg));
+
+    /* The console exists until the gadget takes the port: once a device is
+     * presented there is no CDC interface left to type into. */
+    console_bind(&cfg);
+    console_start();
+
     bridge_start(&cfg);
 }

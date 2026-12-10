@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
+#include "mdns.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
@@ -63,6 +64,31 @@ esp_err_t wifi_connect(void) {
         ESP_LOGI(TAG, "got address " IPSTR, IP2STR(&ip.ip));
     }
     return ESP_OK;
+}
+
+/* Announce the same service the Linux server does, so `farplug discover` and
+ * the client's mDNS lookup find the board without being told an address. */
+static void advertise(int port) {
+    uint8_t mac[6] = {0};
+    esp_wifi_get_mac(WIFI_IF_STA, mac);
+
+    char instance[32];
+    snprintf(instance, sizeof(instance), "farplug-%02x%02x%02x", mac[3], mac[4], mac[5]);
+
+    esp_err_t err = mdns_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "mdns_init: %s", esp_err_to_name(err));
+        return;
+    }
+    mdns_hostname_set(instance);
+
+    static mdns_txt_item_t txt[] = {{"version", "esp32"}};
+    err = mdns_service_add(NULL, "_farplug", "_tcp", (uint16_t)port, txt, 1);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "mdns_service_add: %s", esp_err_to_name(err));
+        return;
+    }
+    ESP_LOGI(TAG, "announced as %s.local", instance);
 }
 
 static int sock_read_full(void *ctx, void *buf, size_t len) {
@@ -135,6 +161,8 @@ void net_start(int port) {
         ESP_LOGE(TAG, "listen: %d", errno);
         return;
     }
+
+    advertise(port);
 
     for (;;) {
         int fd = accept(lfd, NULL, NULL);

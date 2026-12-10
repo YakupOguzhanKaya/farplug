@@ -46,6 +46,8 @@ make              # then: ./mock_device & usbip list -r 127.0.0.1
 
 `make e2e-dongle` is the interesting one for issue #42: it drives the exact
 sequence the dongle firmware will — list, import, then control and bulk URBs.
+`firmware/check.sh` runs all of it, and builds both firmwares when ESP-IDF is
+exported; CI runs the same script on every push.
 
 ## Building the firmware
 
@@ -125,6 +127,21 @@ would *produce* them — the ESP32 server has no isochronous path in `usb_host`
 and refuses such URBs with `-ENOTSUP` rather than pretending (issue #43).
 
 None of the gadget code has run on hardware yet.
+
+## Updating a board that is somewhere else
+
+The server firmware announces itself over mDNS as `_farplug._tcp`, so
+`farplug discover` finds it. It also carries its own OTA endpoint, because a
+board next to a printer is not always easy to reach with a cable:
+
+```sh
+curl http://<board>/version
+curl --data-binary @build/farplug_esp32.bin http://<board>/update
+```
+
+The image goes to the next OTA slot and the board restarts by itself. The
+partition table keeps two app slots (`TWO_OTA_LARGE`, 1700 KB each).
+There is no authentication on that port, exactly like USB/IP: trusted LAN only.
 
 ## Limits
 

@@ -6,7 +6,8 @@
 #   idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults.n16r8" build
 CONFIG_IDF_TARGET="esp32s3"
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
-CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+# Two app slots, so an update can be written while the old one runs.
+CONFIG_PARTITION_TABLE_TWO_OTA_LARGE=y
 
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y

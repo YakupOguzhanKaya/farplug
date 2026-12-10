@@ -13,6 +13,7 @@
 #include "nvs_flash.h"
 
 #include "net.h"
+#include "ota.h"
 #include "usbdev.h"
 
 static const char *TAG = "farplug";
@@ -31,6 +32,8 @@ void app_main(void) {
 
     ESP_LOGI(TAG, "waiting for Wi-Fi");
     ESP_ERROR_CHECK(wifi_connect());
+
+    ESP_ERROR_CHECK(ota_start(80));
 
     ESP_LOGI(TAG, "starting the USB/IP server on port %d", CONFIG_FARPLUG_PORT);
     net_start(CONFIG_FARPLUG_PORT);

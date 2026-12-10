@@ -10,6 +10,7 @@
 
 #include "client.h"
 #include "descriptors.h"
+#include "console.h"
 #include "gadget.h"
 #include "http.h"
 #include "usbip_proto.h"
@@ -186,6 +187,7 @@ static void probe(usbip_client_t *c) {
         s_mirror.client = *c;
         s_mirror.buf = s_mirror_buf;
         s_mirror.cap = sizeof(s_mirror_buf);
+        console_stop();
         gadget_install(&s_mirror);
     }
 }
@@ -257,6 +259,7 @@ static void bridge_task(void *arg) {
         http_set_attached(false);
         gadget_uninstall();
         close(fd);
+        console_start();
         ESP_LOGI(TAG, "reconfiguring");
     }
 }

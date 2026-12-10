@@ -114,11 +114,12 @@ devices, imports the one it was told to, reads the device, configuration and
 string descriptors, rewrites the endpoints it will serve, and installs them
 into TinyUSB so the host enumerates the remote device.
 
-Still missing: class control requests are stalled rather than forwarded (a
-stalled GET_MAX_LUN legally means LUN 0, and printers barely send any), and
-isochronous transfers are out entirely (issue #43). Everything else — bulk and
-interrupt forwarding, both directions, in and out of the host — is written.
-None of it has run on hardware yet.
+Class control requests are forwarded too, in both directions, so an MSC's
+GET_MAX_LUN or a printer's soft reset reach the real device and its answer
+comes back. A stall from the device becomes a stall to the host.
+
+Still missing: isochronous transfers (issue #43). None of the gadget code has
+run on hardware yet.
 
 ## Limits
 

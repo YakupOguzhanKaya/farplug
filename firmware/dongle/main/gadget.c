@@ -50,12 +50,30 @@ static uint8_t s_in_buf[GADGET_MAX_ENDPOINTS][PACKET_MAX];
 /* The mirror is synchronous, so at most one IN transfer is in flight. */
 static int s_in_flight = -1;
 
+/* Control transfers are done in two steps when the host sends data: the setup
+ * stage receives into a buffer, the data stage forwards it. */
+static uint8_t s_ctrl_buf[256];
+static uint8_t s_ctrl_setup[8];
+static bool s_ctrl_out_pending;
+static bool s_ctrl_capture;
+static size_t s_ctrl_len;
+static int32_t s_ctrl_status;
+
 /* Called by the mirror when the device answered. An IN completion becomes a
  * transfer to the host; an OUT completion needs nothing. */
 static int gadget_complete(void *ctx, uint32_t seq, int32_t status, const uint8_t *data,
                            size_t len) {
     (void)ctx;
     (void)seq;
+    if (s_ctrl_capture) {
+        if (data != NULL && len <= sizeof(s_ctrl_buf)) {
+            memcpy(s_ctrl_buf, data, len);
+        }
+        s_ctrl_len = status == 0 ? len : 0;
+        s_ctrl_status = status;
+        return 0;
+    }
+
     int idx = s_in_flight;
     if (idx < 0 || (s_endpoints[idx].mirror & 0x80u) == 0) {
         return 0;
@@ -138,18 +156,80 @@ static uint16_t gd_open(uint8_t rhport, tusb_desc_interface_t const *itf, uint16
     return consumed;
 }
 
-/* Class requests cannot be answered locally: they belong to the device (an
- * MSC's GET_MAX_LUN, a printer's soft reset). v1 stalls them, which is legal:
- * a stalled GET_MAX_LUN means LUN 0. Forwarding them is issue #42's remainder. */
+static void setup_bytes(tusb_control_request_t const *r) {
+    s_ctrl_setup[0] = r->bmRequestType;
+    s_ctrl_setup[1] = r->bRequest;
+    s_ctrl_setup[2] = (uint8_t)(r->wValue & 0xff);
+    s_ctrl_setup[3] = (uint8_t)(r->wValue >> 8);
+    s_ctrl_setup[4] = (uint8_t)(r->wIndex & 0xff);
+    s_ctrl_setup[5] = (uint8_t)(r->wIndex >> 8);
+    s_ctrl_setup[6] = (uint8_t)(r->wLength & 0xff);
+    s_ctrl_setup[7] = (uint8_t)(r->wLength >> 8);
+}
+
+/* Runs one control transfer against the device. Blocks for the length of a
+ * round trip, in the USB task: a class request that needs the device is rare,
+ * and the alternative is a deferred state machine this does not need yet. */
+static bool forward_control(bool in, uint16_t len) {
+    if (len > sizeof(s_ctrl_buf)) {
+        return false;
+    }
+    usbip_submit_t urb = {0};
+    urb.ep = 0;
+    urb.direction = in ? USBIP_DIR_IN : USBIP_DIR_OUT;
+    urb.length = len;
+    memcpy(urb.setup, s_ctrl_setup, 8);
+
+    s_ctrl_capture = true;
+    s_ctrl_status = -1;
+    s_ctrl_len = 0;
+    int rc = usbip_mirror_submit(s_mirror, &urb, in ? NULL : s_ctrl_buf, in ? 0 : len);
+    s_ctrl_capture = false;
+    return rc == 0 && s_ctrl_status == 0;
+}
+
+/* Standard requests that the stack leaves to the owner of the endpoint, and
+ * everything class- or vendor-specific, which belongs to the device. */
 static bool gd_control_xfer(uint8_t rhport, uint8_t stage,
                             tusb_control_request_t const *request) {
-    (void)rhport;
-    (void)request;
-    if (stage != CONTROL_STAGE_SETUP) {
-        /* Nothing to do in the data and status stages. */
-        return true;
+    if (stage == CONTROL_STAGE_SETUP) {
+        const bool standard = request->bmRequestType_bit.type == TUSB_REQ_TYPE_STANDARD;
+        const bool to_endpoint = request->bmRequestType_bit.recipient == TUSB_REQ_RCPT_ENDPOINT;
+        if (standard && to_endpoint && request->bRequest == TUSB_REQ_CLEAR_FEATURE &&
+            request->wValue == TUSB_REQ_FEATURE_EDPT_HALT) {
+            /* Recovering from a stall we passed through: the endpoint state is
+             * ours, the device never saw it. */
+            usbd_edpt_clear_stall(rhport, (uint8_t)(request->wIndex & 0xff));
+            return true;
+        }
+
+        setup_bytes(request);
+        bool in = (request->bmRequestType & 0x80u) != 0;
+        uint16_t len = request->wLength;
+        if (len > sizeof(s_ctrl_buf)) {
+            len = sizeof(s_ctrl_buf);
+        }
+        if (!in) {
+            /* Wait for the data stage before forwarding: the payload is not
+             * here yet. */
+            s_ctrl_out_pending = true;
+            return tud_control_xfer(rhport, request, s_ctrl_buf, len);
+        }
+        if (!forward_control(true, len)) {
+            return false; /* the device stalled, so the host sees a stall */
+        }
+        return tud_control_xfer(rhport, request, s_ctrl_buf, (uint16_t)s_ctrl_len);
     }
-    return false;
+
+    if (stage == CONTROL_STAGE_DATA && s_ctrl_out_pending) {
+        s_ctrl_out_pending = false;
+        uint16_t len = request->wLength;
+        if (len > sizeof(s_ctrl_buf)) {
+            len = sizeof(s_ctrl_buf);
+        }
+        return forward_control(false, len);
+    }
+    return true;
 }
 
 static bool gd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result,

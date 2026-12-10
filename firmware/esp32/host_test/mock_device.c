@@ -181,7 +181,17 @@ static int fake_transfer(void *ctx, const usbip_submit_t *urb, uint8_t *data, si
         uint16_t w_length = (uint16_t)(urb->setup[6] | (urb->setup[7] << 8));
         bool in = (bm & USB_SETUP_DEVICE_TO_HOST) != 0;
 
-        if ((bm & 0x60) != 0) { /* class/vendor request: nothing implements it */
+        /* A class request a real device would answer: MSC's GET_MAX_LUN.
+         * Class and vendor requests are otherwise stalled, which is what most
+         * of them get from a device that does not know them either. */
+        if (req == 0xfe && (bm & 0x60) == 0x20) {
+            if (in && w_length > 0) {
+                data[0] = 0;
+                *actual = 1;
+            }
+            return 0;
+        }
+        if ((bm & 0x60) != 0) {
             *status = -32;
             return 0;
         }

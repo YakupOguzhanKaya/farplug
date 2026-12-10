@@ -171,6 +171,23 @@ int main(int argc, char **argv) {
     CHECK(host.status == -32);
     CHECK(host.len == 0);
 
+    /* A class request goes through untouched and the device's answer comes
+     * back: this is MSC's GET_MAX_LUN. */
+    urb = (usbip_submit_t){0};
+    urb.setup[0] = 0xa1; /* class, interface, device-to-host */
+    urb.setup[1] = 0xfe;
+    urb.setup[4] = 0; /* interface 0 */
+    urb.setup[6] = 1;
+    urb.seqnum = 11;
+    urb.ep = 0;
+    urb.direction = USBIP_DIR_IN;
+    urb.length = 1;
+    rc = usbip_mirror_submit(&m, &urb, NULL, 0);
+    CHECK(rc == 0);
+    CHECK(host.status == 0);
+    CHECK(host.len == 1);
+    CHECK(host.data[0] == 0);
+
     /* A gadget that claims more OUT data than it hands over is refused. */
     urb = (usbip_submit_t){0};
     urb.seqnum = 10;

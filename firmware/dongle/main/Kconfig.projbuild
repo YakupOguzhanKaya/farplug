@@ -1,0 +1,28 @@
+menu "farplug dongle"
+
+    config DONGLE_WIFI_SSID
+        string "Wi-Fi network name"
+        help
+            The network the dongle joins. It has to be the same one the farplug
+            server is on.
+
+    config DONGLE_WIFI_PASSWORD
+        string "Wi-Fi password"
+
+    config DONGLE_SERVER
+        string "Default server"
+        default "192.168.2.144"
+        help
+            Host name or address of the farplug server. Can be changed at
+            runtime over the control API, which stores it in NVS and wins over
+            this default.
+
+    config DONGLE_BUSID
+        string "Default device"
+        default ""
+        help
+            Busid to attach, as the server exports it ("printer", "zigbee").
+            Leave empty to attach whatever the server exports when it exports
+            only one device.
+
+endmenu

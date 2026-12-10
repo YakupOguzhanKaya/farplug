@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "client.h"
+#include "descriptors.h"
 
 static int failures;
 #define CHECK(cond)                                                              \
@@ -168,6 +169,67 @@ int main(int argc, char **argv) {
     CHECK(st == 0);
     CHECK(actual == 5);
     CHECK(memcmp(buf, "hello", 5) == 0);
+
+    /* The configuration descriptor, the way the dongle clones it: read the
+     * header first for wTotalLength, then the whole thing. */
+    urb = (usbip_submit_t){0};
+    control_setup(setup, 0x80, 6, 0x0200, 9);
+    memcpy(urb.setup, setup, 8);
+    urb.direction = USBIP_DIR_IN;
+    urb.ep = 0;
+    urb.length = 9;
+    uint8_t cfg_hdr[9] = {0};
+    st = -1;
+    rc = usbip_client_transfer(&c, &urb, cfg_hdr, sizeof(cfg_hdr), &actual, &st);
+    CHECK(rc == 0);
+    CHECK(st == 0);
+    CHECK(actual == 9);
+    CHECK(cfg_hdr[0] == 9);
+    CHECK(cfg_hdr[1] == USB_DT_CONFIG);
+
+    size_t total = (size_t)cfg_hdr[2] | ((size_t)cfg_hdr[3] << 8);
+    CHECK(total > 9 && total <= sizeof(buf) - 32);
+
+    uint8_t config_desc[128] = {0};
+    urb = (usbip_submit_t){0};
+    control_setup(setup, 0x80, 6, 0x0200, (uint16_t)total);
+    memcpy(urb.setup, setup, 8);
+    urb.direction = USBIP_DIR_IN;
+    urb.ep = 0;
+    urb.length = (uint32_t)total;
+    st = -1;
+    rc = usbip_client_transfer(&c, &urb, config_desc, sizeof(config_desc), &actual, &st);
+    CHECK(rc == 0);
+    CHECK(st == 0);
+    CHECK(actual == total);
+
+    usb_config_info_t info;
+    CHECK(usb_parse_config(config_desc, actual, &info));
+    CHECK(info.n_interfaces == 1);
+    CHECK(info.n_endpoints == 2);
+    CHECK(info.endpoints[0].address == 0x01);
+    CHECK(info.endpoints[1].address == 0x82);
+    CHECK((info.endpoints[0].attributes & 0x03) == USB_XFER_BULK);
+
+    /* Rewriting is what lets the dongle serve the device from its own
+     * endpoints: addresses are reassigned in order, direction preserved. */
+    static const uint8_t ours[] = {3, 4};
+    uint8_t mirrored[128];
+    memcpy(mirrored, config_desc, actual);
+    CHECK(usb_rewrite_endpoints(mirrored, actual, ours, 2));
+    usb_config_info_t rewritten;
+    CHECK(usb_parse_config(mirrored, actual, &rewritten));
+    CHECK(rewritten.endpoints[0].address == 0x03);
+    CHECK(rewritten.endpoints[1].address == 0x84);
+    CHECK(rewritten.endpoints[0].max_packet <= 64);
+    /* Something other than the endpoints must survive untouched. */
+    CHECK(mirrored[1] == USB_DT_CONFIG);
+    CHECK(mirrored[4] == config_desc[4]);
+
+    /* A mapping that does not cover every endpoint is refused. */
+    static const uint8_t too_few[] = {3};
+    memcpy(mirrored, config_desc, actual);
+    CHECK(!usb_rewrite_endpoints(mirrored, actual, too_few, 1));
 
     /* A stall comes back as an errno, not as data. */
     urb = (usbip_submit_t){0};

@@ -1,0 +1,222 @@
+#include "bridge.h"
+
+#include <string.h>
+
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "lwip/netdb.h"
+#include "lwip/sockets.h"
+
+#include "client.h"
+#include "descriptors.h"
+#include "http.h"
+#include "usbip_proto.h"
+
+static const char *TAG = "bridge";
+
+#define DESCRIPTOR_MAX 256
+
+static int dial(const char *host, int port) {
+    struct addrinfo hints = {0};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo *res = NULL;
+    char service[8];
+    snprintf(service, sizeof(service), "%d", port);
+    if (getaddrinfo(host, service, &hints, &res) != 0 || res == NULL) {
+        return -1;
+    }
+    int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (fd >= 0 && connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    return fd;
+}
+
+static int sock_read(void *ctx, void *buf, size_t len) {
+    int fd = *(int *)ctx;
+    uint8_t *p = buf;
+    while (len > 0) {
+        int n = recv(fd, p, len, 0);
+        if (n <= 0) {
+            return -1;
+        }
+        p += n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
+static int sock_write(void *ctx, const void *buf, size_t len) {
+    int fd = *(int *)ctx;
+    const uint8_t *p = buf;
+    while (len > 0) {
+        int n = send(fd, p, len, 0);
+        if (n <= 0) {
+            return -1;
+        }
+        p += n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
+/* GET_DESCRIPTOR over the imported device. */
+static int fetch_descriptor(usbip_client_t *c, uint8_t type, uint8_t index, uint8_t *buf,
+                            size_t cap, size_t *len) {
+    usbip_submit_t urb = {0};
+    urb.ep = 0;
+    urb.direction = USBIP_DIR_IN;
+    urb.length = (uint32_t)cap;
+    urb.setup[0] = 0x80; /* device-to-host, standard, device */
+    urb.setup[1] = 6;    /* GET_DESCRIPTOR */
+    urb.setup[2] = index;
+    urb.setup[3] = type;
+    urb.setup[6] = (uint8_t)(cap & 0xff);
+    urb.setup[7] = (uint8_t)(cap >> 8);
+
+    size_t actual = 0;
+    int32_t status = 0;
+    if (usbip_client_transfer(c, &urb, buf, cap, &actual, &status) != 0 || status != 0) {
+        return -1;
+    }
+    *len = actual;
+    return 0;
+}
+
+/* Reads the descriptors the gadget will clone, and reports the endpoint
+ * mapping it will use. */
+static void probe(usbip_client_t *c) {
+    uint8_t device[18];
+    size_t len = 0;
+    if (fetch_descriptor(c, USB_DT_DEVICE, 0, device, sizeof(device), &len) != 0 || len < 18) {
+        ESP_LOGW(TAG, "no device descriptor");
+        return;
+    }
+    uint16_t vid = (uint16_t)(device[8] | (device[9] << 8));
+    uint16_t pid = (uint16_t)(device[10] | (device[11] << 8));
+
+    uint8_t config[DESCRIPTOR_MAX];
+    size_t hdr = 0;
+    if (fetch_descriptor(c, USB_DT_CONFIG, 0, config, 9, &hdr) != 0 || hdr < 9) {
+        ESP_LOGW(TAG, "%04x:%04x, no configuration descriptor", vid, pid);
+        return;
+    }
+    size_t total = (size_t)config[2] | ((size_t)config[3] << 8);
+    if (total > sizeof(config)) {
+        total = sizeof(config);
+    }
+    size_t got = 0;
+    if (fetch_descriptor(c, USB_DT_CONFIG, 0, config, total, &got) != 0) {
+        ESP_LOGW(TAG, "%04x:%04x, configuration read failed", vid, pid);
+        return;
+    }
+
+    usb_config_info_t info;
+    if (!usb_parse_config(config, got, &info)) {
+        ESP_LOGW(TAG, "%04x:%04x, descriptors do not parse", vid, pid);
+        return;
+    }
+
+    ESP_LOGI(TAG, "%04x:%04x, %u interface(s), %u endpoint(s), %zu bytes", vid, pid,
+             info.n_interfaces, info.n_endpoints, got);
+    for (uint8_t i = 0; i < info.n_endpoints; i++) {
+        ESP_LOGI(TAG, "  endpoint %02x, type %u, %u bytes",
+                 info.endpoints[i].address, info.endpoints[i].attributes & 0x03,
+                 info.endpoints[i].max_packet);
+    }
+
+    /* The addresses this gadget will serve, in descriptor order. A real
+     * descriptor rewrite happens when the gadget is built. */
+    static const uint8_t ours[] = {1, 2, 3, 4};
+    if (info.n_endpoints > sizeof(ours)) {
+        ESP_LOGW(TAG, "too many endpoints to mirror (%u)", info.n_endpoints);
+        return;
+    }
+    if (!usb_rewrite_endpoints(config, got, ours, info.n_endpoints)) {
+        ESP_LOGW(TAG, "could not rewrite the endpoints");
+        return;
+    }
+    usb_config_info_t mirrored;
+    if (usb_parse_config(config, got, &mirrored)) {
+        ESP_LOGI(TAG, "mirrored endpoints: %02x %02x", mirrored.endpoints[0].address,
+                 mirrored.n_endpoints > 1 ? mirrored.endpoints[1].address : 0);
+    }
+}
+
+static void bridge_task(void *arg) {
+    dongle_config_t *cfg = arg;
+
+    for (;;) {
+        unsigned gen = config_generation();
+
+        int fd = dial(cfg->server, USBIP_DEFAULT_PORT);
+        if (fd < 0) {
+            ESP_LOGW(TAG, "cannot reach %s, retrying", cfg->server);
+            vTaskDelay(pdMS_TO_TICKS(3000));
+            continue;
+        }
+
+        /* The device list on one connection, the import on another: a server
+         * hands the imported socket to the kernel and stops reading requests. */
+        usbip_io_t lio = {.read_full = sock_read, .write_full = sock_write, .ctx = &fd};
+        usbip_remote_t devices[4];
+        int count = usbip_client_list(&lio, devices, 4);
+        close(fd);
+
+        if (count <= 0) {
+            ESP_LOGW(TAG, "no devices exported, retrying");
+            vTaskDelay(pdMS_TO_TICKS(3000));
+            continue;
+        }
+
+        int chosen = -1;
+        for (int i = 0; i < count; i++) {
+            if (cfg->busid[0] == 0 || strcmp(devices[i].busid, cfg->busid) == 0) {
+                chosen = i;
+                break;
+            }
+        }
+        if (chosen < 0) {
+            ESP_LOGW(TAG, "%s is not exported by %s", cfg->busid, cfg->server);
+            vTaskDelay(pdMS_TO_TICKS(3000));
+            continue;
+        }
+
+        fd = dial(cfg->server, USBIP_DEFAULT_PORT);
+        if (fd < 0) {
+            vTaskDelay(pdMS_TO_TICKS(3000));
+            continue;
+        }
+        usbip_io_t io = {.read_full = sock_read, .write_full = sock_write, .ctx = &fd};
+        usbip_client_t client = {.io = io};
+        usbip_remote_t remote;
+        memset(&remote, 0, sizeof(remote));
+        uint32_t status = 0;
+        int rc = usbip_client_import(&client, devices[chosen].busid, &remote, &status);
+        if (rc != 0) {
+            ESP_LOGW(TAG, "import refused (%u)", status);
+            close(fd);
+            vTaskDelay(pdMS_TO_TICKS(3000));
+            continue;
+        }
+
+        http_set_attached(true);
+        probe(&client);
+
+        /* Hold the session until the config changes or the link dies. */
+        while (config_generation() == gen) {
+            vTaskDelay(pdMS_TO_TICKS(500));
+        }
+        http_set_attached(false);
+        close(fd);
+        ESP_LOGI(TAG, "reconfiguring");
+    }
+}
+
+void bridge_start(dongle_config_t *cfg) {
+    xTaskCreate(bridge_task, "bridge", 8192, cfg, 5, NULL);
+}

@@ -44,9 +44,9 @@ static const uint8_t config_desc[] = {
     /* INTERFACE: vendor specific, two bulk endpoints */
     9, 0x04, 0, 0, 2, 0xff, 0x00, 0x00, 0,
     /* ENDPOINT 1 OUT */
-    7, 0x05, 0x01, 0x02, 64, 0,
+    7, 0x05, 0x01, 0x02, 64, 0, 0,
     /* ENDPOINT 2 IN */
-    7, 0x05, 0x82, 0x02, 64, 0,
+    7, 0x05, 0x82, 0x02, 64, 0, 0,
 };
 
 static uint8_t echo_buf[USBIP_MAX_TRANSFER];

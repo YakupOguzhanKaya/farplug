@@ -25,9 +25,11 @@ is empty and the client retries.
 |---|---|
 | `components/usbip/usbip_proto.[ch]` | The USB/IP wire format. No ESP-IDF includes. |
 | `components/usbip/session.[ch]` | Server side: device list, import, then URBs. |
-| `components/usbip/client.[ch]` | Client side, for the dongle (issue #42). |
+| `components/usbip/client.[ch]` | Client side, used by the dongle. |
+| `components/usbip/descriptors.[ch]` | Parsing and endpoint rewriting for descriptor mirroring. |
 | `esp32/main/usbdev.c` | `usb_host`: enumeration, interface claiming, URBs. |
 | `esp32/main/net.c` | Wi-Fi station and the listening socket. |
+| `dongle/main/` | The dongle firmware (issue #42). |
 | `esp32/host_test/` | The same protocol code built for Linux, with a fake device, so it can be tested against the real `usbip` tools. |
 
 ## Testing without hardware
@@ -83,6 +85,33 @@ device will leave it unpowered.
 
 VBUS for the device comes from the 5 V rail, not from the ESP32's pins. A stick
 draws little; a 2.5" spinning drive wants 500 mA plus.
+
+## Dongle (issue #42)
+
+`dongle/` is a second firmware: the board is a USB *device* that mirrors a
+remote device, for hosts that have no USB/IP driver — macOS, Windows without
+usbip-win2, ChromeOS. It is not a host, so the S3's single USB controller is
+enough.
+
+```sh
+cd dongle
+. $IDF_PATH/export.sh
+idf.py set-target esp32s3
+idf.py menuconfig      # farplug dongle -> Wi-Fi, default server and device
+idf.py build flash monitor
+```
+
+Wireless control, no reflash:
+
+```sh
+curl http://<dongle>/status
+curl -X POST 'http://<dongle>/config?server=192.168.2.144&device=printer'
+```
+
+Current state: Wi-Fi, NVS config, the HTTP API, and the client half of the
+protocol — the dongle lists the server's devices, imports the one it was told
+to, reads its descriptors and computes the endpoint mapping it will serve.
+The TinyUSB gadget that presents those descriptors is the next piece.
 
 ## Limits
 

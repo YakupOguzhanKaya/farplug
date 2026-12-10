@@ -12,8 +12,8 @@ CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter
 CPPFLAGS += -I../../components/usbip
 
-PROTO := ../../components/usbip/usbip_proto.c ../../components/usbip/session.c ../../components/usbip/client.c
-HEADERS := ../../components/usbip/usbip_proto.h ../../components/usbip/session.h ../../components/usbip/client.h ../../components/usbip/io.h
+PROTO := ../../components/usbip/usbip_proto.c ../../components/usbip/session.c ../../components/usbip/client.c ../../components/usbip/descriptors.c
+HEADERS := ../../components/usbip/usbip_proto.h ../../components/usbip/session.h ../../components/usbip/client.h ../../components/usbip/io.h ../../components/usbip/descriptors.h
 
 all: mock_device test_proto test_client test_dongle
 
@@ -21,7 +21,7 @@ mock_device: $(PROTO) mock_device.c $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(PROTO) mock_device.c
 
 test_proto: test_proto.c $(HEADERS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ ../../components/usbip/usbip_proto.c test_proto.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ ../../components/usbip/usbip_proto.c ../../components/usbip/descriptors.c test_proto.c
 
 test_client: $(PROTO) test_client.c $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(PROTO) test_client.c

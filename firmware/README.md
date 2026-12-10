@@ -114,10 +114,11 @@ devices, imports the one it was told to, reads the device, configuration and
 string descriptors, rewrites the endpoints it will serve, and installs them
 into TinyUSB so the host enumerates the remote device.
 
-Still missing: the class driver that forwards the endpoints. TinyUSB only
-opens endpoints from a class driver, so today the host sees the device but its
-class requests stall. `mirror.c` is the pump that driver will call, and it is
-already written and tested on the host.
+Still missing: class control requests are stalled rather than forwarded (a
+stalled GET_MAX_LUN legally means LUN 0, and printers barely send any), and
+isochronous transfers are out entirely (issue #43). Everything else — bulk and
+interrupt forwarding, both directions, in and out of the host — is written.
+None of it has run on hardware yet.
 
 ## Limits
 

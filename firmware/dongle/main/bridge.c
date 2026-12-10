@@ -18,6 +18,10 @@ static const char *TAG = "bridge";
 
 #define DESCRIPTOR_MAX 256
 
+/* One session at a time, so the mirror the gadget drives can live here. */
+static usbip_mirror_t s_mirror;
+static uint8_t s_mirror_buf[512];
+
 static int dial(const char *host, int port) {
     struct addrinfo hints = {0};
     hints.ai_family = AF_INET;
@@ -151,24 +155,22 @@ static void probe(usbip_client_t *c) {
                  info.endpoints[i].max_packet);
     }
 
-    /* The addresses this gadget will serve, in descriptor order. A real
-     * descriptor rewrite happens when the gadget is built. */
-    static const uint8_t ours[] = {1, 2, 3, 4};
-    if (info.n_endpoints > sizeof(ours)) {
-        ESP_LOGW(TAG, "too many endpoints to mirror (%u)", info.n_endpoints);
-        return;
+    /* The host sees our addresses; the server needs the device's own. */
+    gadget_endpoint_t map[GADGET_MAX_ENDPOINTS];
+    uint8_t mirrored[GADGET_MAX_ENDPOINTS];
+    size_t n = info.n_endpoints;
+    if (n > GADGET_MAX_ENDPOINTS) {
+        n = GADGET_MAX_ENDPOINTS;
     }
-    if (!usb_rewrite_endpoints(config, got, ours, info.n_endpoints)) {
-        ESP_LOGW(TAG, "could not rewrite the endpoints");
-        return;
+    for (size_t i = 0; i < n; i++) {
+        mirrored[i] = (uint8_t)(i + 1);
+        map[i].mirror = (uint8_t)((i + 1) | (info.endpoints[i].address & 0x80u));
+        map[i].remote = info.endpoints[i].address;
+        map[i].type = info.endpoints[i].attributes & 0x03u;
+        map[i].max_packet = info.endpoints[i].max_packet > 64 ? 64 : info.endpoints[i].max_packet;
     }
-    usb_config_info_t mirrored;
-    bool ok = usb_parse_config(config, got, &mirrored);
-    if (ok) {
-        ESP_LOGI(TAG, "mirrored endpoints: %02x %02x", mirrored.endpoints[0].address,
-                 mirrored.n_endpoints > 1 ? mirrored.endpoints[1].address : 0);
-    }
-    if (!ok) {
+    if (!usb_rewrite_endpoints(config, got, mirrored, n)) {
+        ESP_LOGW(TAG, "endpoint rewrite failed");
         return;
     }
 
@@ -179,9 +181,12 @@ static void probe(usbip_client_t *c) {
     fetch_string(c, device[15], product, sizeof(product));
     fetch_string(c, device[16], serial, sizeof(serial));
 
-    if (gadget_store_descriptors(device, 18, config, got, manufacturer, product, serial) ==
+    if (gadget_store(device, 18, config, got, map, n, manufacturer, product, serial) ==
         ESP_OK) {
-        gadget_install();
+        s_mirror.client = *c;
+        s_mirror.buf = s_mirror_buf;
+        s_mirror.cap = sizeof(s_mirror_buf);
+        gadget_install(&s_mirror);
     }
 }
 

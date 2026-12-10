@@ -54,12 +54,22 @@ idf.py menuconfig      # farplug -> Wi-Fi network name and password
 idf.py build flash monitor
 ```
 
-A clean build of this tree on IDF v5.5 produces an 817 KB image, 34% of DIRAM,
-with no warnings. The Wi-Fi network and password come from `menuconfig`
-(`main/Kconfig.projbuild`); nothing is compiled into the source.
+A clean build of this tree on IDF v5.5 produces an ~817 KB image, 34% of DIRAM,
+with no warnings, on either profile. The Wi-Fi network and password come from
+`menuconfig` (`main/Kconfig.projbuild`); nothing is compiled into the source.
 
-`menuconfig` values live in `main/Kconfig.projbuild`. The defaults in
-`sdkconfig.defaults` assume the Super Mini: 4 MB flash, 2 MB quad PSRAM.
+`menuconfig` values live in `main/Kconfig.projbuild`.
+
+Two memory profiles ship with the tree:
+
+| Board | Profile | Build |
+|---|---|---|
+| ESP32-S3 Super Mini (4 MB flash, 2 MB quad PSRAM) | default | `idf.py build` |
+| Dev board with WROOM-1 N16R8 (16 MB flash, 8 MB octal PSRAM, two USB-C) | `sdkconfig.defaults.n16r8` | `idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults.n16r8" build` |
+
+The second one keeps a console while the device is attached, because its UART
+and USB ports are separate. On the Super Mini the single port is the host, and
+the console goes with it.
 
 ## Wiring
 

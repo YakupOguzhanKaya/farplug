@@ -10,6 +10,7 @@
 
 #include "client.h"
 #include "descriptors.h"
+#include "gadget.h"
 #include "http.h"
 #include "usbip_proto.h"
 
@@ -89,6 +90,27 @@ static int fetch_descriptor(usbip_client_t *c, uint8_t type, uint8_t index, uint
 
 /* Reads the descriptors the gadget will clone, and reports the endpoint
  * mapping it will use. */
+/* String descriptors are UTF-16LE; everything a device names here is ASCII. */
+static void fetch_string(usbip_client_t *c, uint8_t index, char *out, size_t cap) {
+    out[0] = 0;
+    uint8_t buf[64];
+    size_t len = 0;
+    if (index == 0 || fetch_descriptor(c, USB_DT_STRING, index, buf, sizeof(buf), &len) != 0) {
+        return;
+    }
+    if (len < 2 || buf[1] != USB_DT_STRING) {
+        return;
+    }
+    size_t n = 0;
+    for (size_t i = 2; i + 1 < len && n + 1 < cap; i += 2) {
+        if (buf[i + 1] != 0) {
+            break; /* not ASCII */
+        }
+        out[n++] = (char)buf[i];
+    }
+    out[n] = 0;
+}
+
 static void probe(usbip_client_t *c) {
     uint8_t device[18];
     size_t len = 0;
@@ -141,9 +163,25 @@ static void probe(usbip_client_t *c) {
         return;
     }
     usb_config_info_t mirrored;
-    if (usb_parse_config(config, got, &mirrored)) {
+    bool ok = usb_parse_config(config, got, &mirrored);
+    if (ok) {
         ESP_LOGI(TAG, "mirrored endpoints: %02x %02x", mirrored.endpoints[0].address,
                  mirrored.n_endpoints > 1 ? mirrored.endpoints[1].address : 0);
+    }
+    if (!ok) {
+        return;
+    }
+
+    char manufacturer[40] = {0};
+    char product[40] = {0};
+    char serial[40] = {0};
+    fetch_string(c, device[14], manufacturer, sizeof(manufacturer));
+    fetch_string(c, device[15], product, sizeof(product));
+    fetch_string(c, device[16], serial, sizeof(serial));
+
+    if (gadget_store_descriptors(device, 18, config, got, manufacturer, product, serial) ==
+        ESP_OK) {
+        gadget_install();
     }
 }
 
@@ -212,6 +250,7 @@ static void bridge_task(void *arg) {
             vTaskDelay(pdMS_TO_TICKS(500));
         }
         http_set_attached(false);
+        gadget_uninstall();
         close(fd);
         ESP_LOGI(TAG, "reconfiguring");
     }

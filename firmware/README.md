@@ -108,10 +108,16 @@ curl http://<dongle>/status
 curl -X POST 'http://<dongle>/config?server=192.168.2.144&device=printer'
 ```
 
-Current state: Wi-Fi, NVS config, the HTTP API, and the client half of the
-protocol — the dongle lists the server's devices, imports the one it was told
-to, reads its descriptors and computes the endpoint mapping it will serve.
-The TinyUSB gadget that presents those descriptors is the next piece.
+Current state: Wi-Fi, NVS config, the HTTP API, the client half of the
+protocol, and the gadget's descriptor path — the dongle lists the server's
+devices, imports the one it was told to, reads the device, configuration and
+string descriptors, rewrites the endpoints it will serve, and installs them
+into TinyUSB so the host enumerates the remote device.
+
+Still missing: the class driver that forwards the endpoints. TinyUSB only
+opens endpoints from a class driver, so today the host sees the device but its
+class requests stall. `mirror.c` is the pump that driver will call, and it is
+already written and tested on the host.
 
 ## Limits
 

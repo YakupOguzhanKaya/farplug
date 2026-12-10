@@ -12,10 +12,10 @@ CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter
 CPPFLAGS += -I../../components/usbip
 
-PROTO := ../../components/usbip/usbip_proto.c ../../components/usbip/session.c ../../components/usbip/client.c ../../components/usbip/descriptors.c
-HEADERS := ../../components/usbip/usbip_proto.h ../../components/usbip/session.h ../../components/usbip/client.h ../../components/usbip/io.h ../../components/usbip/descriptors.h
+PROTO := ../../components/usbip/usbip_proto.c ../../components/usbip/session.c ../../components/usbip/client.c ../../components/usbip/descriptors.c ../../components/usbip/mirror.c
+HEADERS := ../../components/usbip/usbip_proto.h ../../components/usbip/session.h ../../components/usbip/client.h ../../components/usbip/io.h ../../components/usbip/descriptors.h ../../components/usbip/mirror.h
 
-all: mock_device test_proto test_client test_dongle
+all: mock_device test_proto test_client test_dongle test_mirror
 
 mock_device: $(PROTO) mock_device.c $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(PROTO) mock_device.c
@@ -28,6 +28,9 @@ test_client: $(PROTO) test_client.c $(HEADERS)
 
 test_dongle: $(PROTO) test_dongle.c $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(PROTO) test_dongle.c
+
+test_mirror: $(PROTO) test_mirror.c $(HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(PROTO) test_mirror.c
 
 check: test_proto
 	./test_proto
@@ -48,6 +51,14 @@ e2e-dongle: mock_device test_dongle
 	./test_dongle 3243; \
 	rc=$$?; kill $$pid; exit $$rc
 
+# The mirror a gadget drives: submit, completion, stall, unlink.
+e2e-mirror: mock_device test_mirror
+	./mock_device 3244 usb & \
+	pid=$$!; sleep 0.3; \
+	kill -0 $$pid 2>/dev/null || { echo "mock failed to start (port busy?)"; exit 1; }; \
+	./test_mirror 3244; \
+	rc=$$?; kill $$pid; exit $$rc
+
 # An unplugged board: empty device list, refused import.
 e2e-absent: mock_device test_client test_dongle
 	./mock_device 3242 usb absent & \
@@ -58,9 +69,9 @@ e2e-absent: mock_device test_client test_dongle
 
 # Everything, with the sanitizers on.
 e2e-asan: clean
-	$(MAKE) CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" e2e e2e-dongle e2e-absent
+	$(MAKE) CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" e2e e2e-dongle e2e-mirror e2e-absent
 
 clean:
-	rm -f mock_device test_proto test_client test_dongle
+	rm -f mock_device test_proto test_client test_dongle test_mirror
 
-.PHONY: all check e2e e2e-dongle e2e-absent e2e-asan clean
+.PHONY: all check e2e e2e-dongle e2e-mirror e2e-absent e2e-asan clean

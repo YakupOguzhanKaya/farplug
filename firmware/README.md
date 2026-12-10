@@ -23,25 +23,27 @@ is empty and the client retries.
 
 | Path | What it is |
 |---|---|
-| `esp32/main/usbip_proto.[ch]` | The USB/IP wire format. No ESP-IDF includes. |
-| `esp32/main/session.[ch]` | One session: device list, import, then URBs. No ESP-IDF includes. |
+| `components/usbip/usbip_proto.[ch]` | The USB/IP wire format. No ESP-IDF includes. |
+| `components/usbip/session.[ch]` | Server side: device list, import, then URBs. |
+| `components/usbip/client.[ch]` | Client side, for the dongle (issue #42). |
 | `esp32/main/usbdev.c` | `usb_host`: enumeration, interface claiming, URBs. |
 | `esp32/main/net.c` | Wi-Fi station and the listening socket. |
-| `esp32/host_test/` | The same session code built for Linux, with a fake device, so it can be tested against the real `usbip` tools. |
+| `esp32/host_test/` | The same protocol code built for Linux, with a fake device, so it can be tested against the real `usbip` tools. |
 
 ## Testing without hardware
 
 ```sh
 cd esp32/host_test
 make check        # wire-format checks
-make e2e          # import, GET_DESCRIPTOR, bulk round-trip against the mock
+make e2e          # server session: import, GET_DESCRIPTOR, bulk round-trip
+make e2e-dongle   # client side, the module the Mac dongle will use
 make e2e-absent   # unplugged board: empty device list, refused import
-make e2e-asan     # both of the above under ASan and UBSan
+make e2e-asan     # all of the above under ASan and UBSan
 make              # then: ./mock_device & usbip list -r 127.0.0.1
 ```
 
-`make e2e` is the interesting one: it drives the same bytes `vhci_hcd` sends,
-so a protocol mistake shows up before a board is involved.
+`make e2e-dongle` is the interesting one for issue #42: it drives the exact
+sequence the dongle firmware will — list, import, then control and bulk URBs.
 
 ## Building the firmware
 

@@ -1,28 +1,33 @@
-# Builds the host-side mock: the USB/IP session code with a fake device behind
-# it, so the protocol can be tested against the real `usbip` client without an
-# ESP32.
+# Builds the host-side mock: the USB/IP code with a fake device behind it, so
+# the protocol can be tested against the real `usbip` tools without an ESP32.
 #
-#   make            # builds ./mock_device
+#   make            # builds ./mock_device and the test binaries
 #   make check      # runs the wire-format tests
+#   make e2e        # server session: import, descriptors, bulk round-trip
+#   make e2e-dongle # client module, the one the Mac dongle will use
 #   ./mock_device & usbip list -r 127.0.0.1
 
 CC ?= cc
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter
-CPPFLAGS += -I../main
+CPPFLAGS += -I../../components/usbip
 
-SRC := ../main/usbip_proto.c ../main/session.c mock_device.c
+PROTO := ../../components/usbip/usbip_proto.c ../../components/usbip/session.c ../../components/usbip/client.c
+HEADERS := ../../components/usbip/usbip_proto.h ../../components/usbip/session.h ../../components/usbip/client.h ../../components/usbip/io.h
 
-all: mock_device
+all: mock_device test_proto test_client test_dongle
 
-mock_device: $(SRC) ../main/usbip_proto.h ../main/session.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(SRC)
+mock_device: $(PROTO) mock_device.c $(HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(PROTO) mock_device.c
 
-test_proto: test_proto.c ../main/usbip_proto.c ../main/usbip_proto.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_proto.c ../main/usbip_proto.c
+test_proto: test_proto.c $(HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ ../../components/usbip/usbip_proto.c test_proto.c
 
-test_client: test_client.c ../main/usbip_proto.c ../main/usbip_proto.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ test_client.c ../main/usbip_proto.c
+test_client: $(PROTO) test_client.c $(HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(PROTO) test_client.c
+
+test_dongle: $(PROTO) test_dongle.c $(HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(PROTO) test_dongle.c
 
 check: test_proto
 	./test_proto
@@ -31,21 +36,31 @@ check: test_proto
 e2e: mock_device test_client
 	./mock_device 3241 usb & \
 	pid=$$!; sleep 0.3; \
+	kill -0 $$pid 2>/dev/null || { echo "mock failed to start (port busy?)"; exit 1; }; \
 	./test_client 3241; \
 	rc=$$?; kill $$pid; exit $$rc
 
+# The same, through the client module the dongle firmware will use.
+e2e-dongle: mock_device test_dongle
+	./mock_device 3243 usb & \
+	pid=$$!; sleep 0.3; \
+	kill -0 $$pid 2>/dev/null || { echo "mock failed to start (port busy?)"; exit 1; }; \
+	./test_dongle 3243; \
+	rc=$$?; kill $$pid; exit $$rc
+
 # An unplugged board: empty device list, refused import.
-e2e-absent: mock_device test_client
+e2e-absent: mock_device test_client test_dongle
 	./mock_device 3242 usb absent & \
 	pid=$$!; sleep 0.3; \
-	./test_client 3242 absent && ./test_client 3242 list 0; \
+	kill -0 $$pid 2>/dev/null || { echo "mock failed to start (port busy?)"; exit 1; }; \
+	./test_client 3242 absent && ./test_client 3242 list 0 && ./test_dongle 3242 absent; \
 	rc=$$?; kill $$pid; exit $$rc
 
 # Everything, with the sanitizers on.
 e2e-asan: clean
-	$(MAKE) CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" e2e e2e-absent
+	$(MAKE) CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" e2e e2e-dongle e2e-absent
 
 clean:
-	rm -f mock_device test_proto test_client
+	rm -f mock_device test_proto test_client test_dongle
 
-.PHONY: all check e2e e2e-absent e2e-asan clean
+.PHONY: all check e2e e2e-dongle e2e-absent e2e-asan clean

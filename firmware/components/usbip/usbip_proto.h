@@ -151,3 +151,16 @@ size_t usbip_encode_ret_submit(uint8_t *out, size_t cap, uint32_t seqnum,
 /* Writes a RET_UNLINK header (always 48 bytes). */
 size_t usbip_encode_ret_unlink(uint8_t *out, size_t cap, uint32_t seqnum,
                                int32_t status);
+
+/* Writes a CMD_SUBMIT header (the payload of an OUT transfer follows it). */
+size_t usbip_encode_submit(uint8_t out[USBIP_CMD_HEADER_LEN], const usbip_submit_t *s);
+
+/* Decoded RET_SUBMIT: what the server reports for one URB. */
+typedef struct {
+    uint32_t seqnum;
+    int32_t status;
+    uint32_t actual;
+    uint32_t number_of_packets;
+} usbip_ret_t;
+
+void usbip_decode_ret_submit(const uint8_t in[USBIP_CMD_HEADER_LEN], usbip_ret_t *r);

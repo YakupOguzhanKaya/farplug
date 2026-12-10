@@ -7,16 +7,8 @@
  */
 #pragma once
 
+#include "io.h"
 #include "usbip_proto.h"
-
-typedef struct {
-    /* Reads exactly len bytes. Returns 0 on success, -1 when the peer closed or
-     * the connection failed. */
-    int (*read_full)(void *ctx, void *buf, size_t len);
-    /* Writes exactly len bytes. Returns 0 on success, -1 on failure. */
-    int (*write_full)(void *ctx, const void *buf, size_t len);
-    void *ctx;
-} usbip_io_t;
 
 typedef struct {
     /* Fills `out` for the device currently attached, or returns false when the

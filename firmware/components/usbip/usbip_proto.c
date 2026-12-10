@@ -213,3 +213,26 @@ size_t usbip_encode_ret_unlink(uint8_t *out, size_t cap, uint32_t seqnum,
     usbip_put_u32(out + 20, (uint32_t)status);
     return USBIP_CMD_HEADER_LEN;
 }
+
+size_t usbip_encode_submit(uint8_t out[USBIP_CMD_HEADER_LEN], const usbip_submit_t *s) {
+    memset(out, 0, USBIP_CMD_HEADER_LEN);
+    usbip_put_u32(out, CMD_SUBMIT);
+    usbip_put_u32(out + 4, s->seqnum);
+    usbip_put_u32(out + 8, s->devid);
+    usbip_put_u32(out + 12, s->direction);
+    usbip_put_u32(out + 16, s->ep);
+    usbip_put_u32(out + 20, s->flags);
+    usbip_put_u32(out + 24, s->length);
+    usbip_put_u32(out + 28, s->start_frame);
+    usbip_put_u32(out + 32, s->number_of_packets);
+    usbip_put_u32(out + 36, s->interval);
+    memcpy(out + 40, s->setup, 8);
+    return USBIP_CMD_HEADER_LEN;
+}
+
+void usbip_decode_ret_submit(const uint8_t in[USBIP_CMD_HEADER_LEN], usbip_ret_t *r) {
+    r->seqnum = usbip_get_u32(in + 4);
+    r->status = (int32_t)usbip_get_u32(in + 20);
+    r->actual = usbip_get_u32(in + 24);
+    r->number_of_packets = usbip_get_u32(in + 32);
+}

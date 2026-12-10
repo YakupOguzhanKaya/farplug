@@ -43,6 +43,13 @@ int usbip_client_import(usbip_client_t *c, const char *busid, usbip_remote_t *ou
 int usbip_client_transfer(usbip_client_t *c, const usbip_submit_t *urb, uint8_t *data,
                           size_t cap, size_t *actual, int32_t *status);
 
+/* The same, with the per-packet report of an isochronous transfer. `descs` may
+ * be NULL to discard it; `*n_descs` is then 0. Descriptors beyond `max_descs`
+ * are drained so the connection stays aligned. */
+int usbip_client_transfer_ex(usbip_client_t *c, const usbip_submit_t *urb, uint8_t *data,
+                             size_t cap, size_t *actual, int32_t *status,
+                             usbip_iso_desc_t *descs, size_t max_descs, size_t *n_descs);
+
 /* Best-effort cancel of a seqnum already submitted; consumes any reply still
  * pending for it. Returns 0 when the unlink was acknowledged. */
 int usbip_client_unlink(usbip_client_t *c, uint32_t victim);

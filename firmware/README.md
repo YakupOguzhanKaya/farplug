@@ -118,8 +118,13 @@ Class control requests are forwarded too, in both directions, so an MSC's
 GET_MAX_LUN or a printer's soft reset reach the real device and its answer
 comes back. A stall from the device becomes a stall to the host.
 
-Still missing: isochronous transfers (issue #43). None of the gadget code has
-run on hardware yet.
+Class requests aside, the protocol handles isochronous replies: a transfer's
+per-packet descriptors are read after the payload so the connection stays
+aligned, and the mirror passes them on. What is missing is the machinery that
+would *produce* them — the ESP32 server has no isochronous path in `usb_host`
+and refuses such URBs with `-ENOTSUP` rather than pretending (issue #43).
+
+None of the gadget code has run on hardware yet.
 
 ## Limits
 

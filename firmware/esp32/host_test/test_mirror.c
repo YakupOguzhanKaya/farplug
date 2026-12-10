@@ -59,11 +59,17 @@ struct host {
     size_t len;
     uint8_t data[64];
     int completions;
+    size_t descs;
+    usbip_iso_desc_t desc[4];
 };
 
 static int on_complete(void *ctx, uint32_t seq, int32_t status, const uint8_t *data,
-                       size_t len) {
+                       size_t len, const usbip_iso_desc_t *descs, size_t n_descs) {
     struct host *h = ctx;
+    h->descs = n_descs;
+    if (descs != NULL && n_descs <= 4) {
+        memcpy(h->desc, descs, n_descs * sizeof(descs[0]));
+    }
     h->seq = seq;
     h->status = status;
     h->len = len;

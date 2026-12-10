@@ -69,6 +69,29 @@ static int handle_data_phase(usbip_session_t *s) {
             bool in = urb.direction == USBIP_DIR_IN;
             size_t len = urb.length;
 
+            if (urb.number_of_packets != 0 &&
+                urb.number_of_packets != USBIP_NOP_NON_ISO) {
+                /* The ESP32 server cannot run isochronous transfers yet: its
+                 * usb_host path is written for bulk and interrupt only. Issue
+                 * #43. Saying so is better than answering as if it worked. */
+                LOG_WARN("isochronous URB refused");
+                usbip_encode_ret_submit(reply, sizeof(reply), urb.seqnum, -95 /* ENOTSUP */,
+                                        false, NULL, 0);
+                s->io.write_full(s->io.ctx, reply, sizeof(reply));
+                if (!in) {
+                    uint8_t sink[256];
+                    size_t left = len;
+                    while (left > 0) {
+                        size_t n = left < sizeof(sink) ? left : sizeof(sink);
+                        if (s->io.read_full(s->io.ctx, sink, n) != 0) {
+                            return 0;
+                        }
+                        left -= n;
+                    }
+                }
+                continue;
+            }
+
             if (len > s->max_transfer) {
                 LOG_WARN("URB of %zu bytes exceeds the %zu-byte buffer", len,
                          s->max_transfer);

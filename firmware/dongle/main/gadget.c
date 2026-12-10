@@ -62,9 +62,11 @@ static int32_t s_ctrl_status;
 /* Called by the mirror when the device answered. An IN completion becomes a
  * transfer to the host; an OUT completion needs nothing. */
 static int gadget_complete(void *ctx, uint32_t seq, int32_t status, const uint8_t *data,
-                           size_t len) {
+                           size_t len, const usbip_iso_desc_t *descs, size_t n_descs) {
     (void)ctx;
     (void)seq;
+    (void)descs;
+    (void)n_descs;
     if (s_ctrl_capture) {
         if (data != NULL && len <= sizeof(s_ctrl_buf)) {
             memcpy(s_ctrl_buf, data, len);

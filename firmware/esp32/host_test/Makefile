@@ -15,7 +15,7 @@ CPPFLAGS += -I../../components/usbip
 PROTO := ../../components/usbip/usbip_proto.c ../../components/usbip/session.c ../../components/usbip/client.c ../../components/usbip/descriptors.c ../../components/usbip/mirror.c
 HEADERS := ../../components/usbip/usbip_proto.h ../../components/usbip/session.h ../../components/usbip/client.h ../../components/usbip/io.h ../../components/usbip/descriptors.h ../../components/usbip/mirror.h
 
-all: mock_device test_proto test_client test_dongle test_mirror
+all: mock_device test_proto test_client test_dongle test_mirror test_iso
 
 mock_device: $(PROTO) mock_device.c $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(PROTO) mock_device.c
@@ -32,8 +32,12 @@ test_dongle: $(PROTO) test_dongle.c $(HEADERS)
 test_mirror: $(PROTO) test_mirror.c $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(PROTO) test_mirror.c
 
-check: test_proto
+test_iso: ../../components/usbip/usbip_proto.c ../../components/usbip/client.c test_iso.c $(HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ ../../components/usbip/usbip_proto.c ../../components/usbip/client.c test_iso.c
+
+check: test_proto test_iso
 	./test_proto
+	./test_iso
 
 # Runs the mock and drives a full import and bulk round-trip against it.
 e2e: mock_device test_client
@@ -72,6 +76,6 @@ e2e-asan: clean
 	$(MAKE) CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" e2e e2e-dongle e2e-mirror e2e-absent
 
 clean:
-	rm -f mock_device test_proto test_client test_dongle test_mirror
+	rm -f mock_device test_proto test_client test_dongle test_mirror test_iso
 
 .PHONY: all check e2e e2e-dongle e2e-mirror e2e-absent e2e-asan clean

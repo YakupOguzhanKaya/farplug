@@ -63,6 +63,12 @@
 /* Anything larger is a corrupt length, not a real transfer. */
 #define USBIP_MAX_TRANSFER (1u << 20)
 
+/* number_of_packets for a transfer that is not isochronous. The kernel writes
+ * 0xffffffff; farplug's own peers have always written 0, and both are read as
+ * "not ISO". */
+#define USBIP_NOP_NON_ISO 0xffffffffu
+#define USBIP_ISO_DESC_LEN 16
+
 typedef struct {
     uint32_t busnum;
     uint32_t devnum;
@@ -154,6 +160,18 @@ size_t usbip_encode_ret_unlink(uint8_t *out, size_t cap, uint32_t seqnum,
 
 /* Writes a CMD_SUBMIT header (the payload of an OUT transfer follows it). */
 size_t usbip_encode_submit(uint8_t out[USBIP_CMD_HEADER_LEN], const usbip_submit_t *s);
+
+/* One entry of an isochronous transfer's per-packet report. 16 bytes on the
+ * wire, after the payload. */
+typedef struct {
+    uint32_t offset;
+    uint32_t length;        /* what the host asked for */
+    uint32_t actual_length; /* what came back */
+    int32_t status;
+} usbip_iso_desc_t;
+
+void usbip_encode_iso_desc(uint8_t out[USBIP_ISO_DESC_LEN], const usbip_iso_desc_t *d);
+void usbip_decode_iso_desc(const uint8_t in[USBIP_ISO_DESC_LEN], usbip_iso_desc_t *d);
 
 /* Decoded RET_SUBMIT: what the server reports for one URB. */
 typedef struct {

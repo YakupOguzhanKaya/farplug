@@ -111,8 +111,9 @@ int usbip_client_import(usbip_client_t *c, const char *busid, usbip_remote_t *ou
     return 0;
 }
 
-int usbip_client_transfer(usbip_client_t *c, const usbip_submit_t *urb, uint8_t *data,
-                          size_t cap, size_t *actual, int32_t *status) {
+int usbip_client_transfer_ex(usbip_client_t *c, const usbip_submit_t *urb, uint8_t *data,
+                             size_t cap, size_t *actual, int32_t *status,
+                             usbip_iso_desc_t *descs, size_t max_descs, size_t *n_descs) {
     uint8_t header[USBIP_CMD_HEADER_LEN];
 
     /* The caller builds most of the URB; the ids belong to this connection. */
@@ -169,9 +170,38 @@ int usbip_client_transfer(usbip_client_t *c, const usbip_submit_t *urb, uint8_t 
                 return -1;
             }
         }
+
+        /* An isochronous URB is followed by one descriptor per packet. A device
+         * with more packets than the caller can hold still has to be drained,
+         * or the next reply would be read out of alignment. */
+        size_t packets = 0;
+        if (r.number_of_packets != 0 && r.number_of_packets != USBIP_NOP_NON_ISO) {
+            packets = r.number_of_packets;
+        }
+        if (n_descs != NULL) {
+            *n_descs = 0;
+        }
+        for (size_t i = 0; i < packets; i++) {
+            uint8_t raw[USBIP_ISO_DESC_LEN];
+            if (c->io.read_full(c->io.ctx, raw, sizeof(raw)) != 0) {
+                return -1;
+            }
+            if (descs != NULL && i < max_descs) {
+                usbip_decode_iso_desc(raw, &descs[i]);
+            }
+        }
+        if (n_descs != NULL) {
+            *n_descs = packets < max_descs ? packets : max_descs;
+        }
+
         *actual = moved;
         return 0;
     }
+}
+
+int usbip_client_transfer(usbip_client_t *c, const usbip_submit_t *urb, uint8_t *data,
+                          size_t cap, size_t *actual, int32_t *status) {
+    return usbip_client_transfer_ex(c, urb, data, cap, actual, status, NULL, 0, NULL);
 }
 
 int usbip_client_unlink(usbip_client_t *c, uint32_t victim) {

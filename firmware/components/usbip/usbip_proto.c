@@ -230,6 +230,20 @@ size_t usbip_encode_submit(uint8_t out[USBIP_CMD_HEADER_LEN], const usbip_submit
     return USBIP_CMD_HEADER_LEN;
 }
 
+void usbip_encode_iso_desc(uint8_t out[USBIP_ISO_DESC_LEN], const usbip_iso_desc_t *d) {
+    usbip_put_u32(out, d->offset);
+    usbip_put_u32(out + 4, d->length);
+    usbip_put_u32(out + 8, d->actual_length);
+    usbip_put_u32(out + 12, (uint32_t)d->status);
+}
+
+void usbip_decode_iso_desc(const uint8_t in[USBIP_ISO_DESC_LEN], usbip_iso_desc_t *d) {
+    d->offset = usbip_get_u32(in);
+    d->length = usbip_get_u32(in + 4);
+    d->actual_length = usbip_get_u32(in + 8);
+    d->status = (int32_t)usbip_get_u32(in + 12);
+}
+
 void usbip_decode_ret_submit(const uint8_t in[USBIP_CMD_HEADER_LEN], usbip_ret_t *r) {
     r->seqnum = usbip_get_u32(in + 4);
     r->status = (int32_t)usbip_get_u32(in + 20);

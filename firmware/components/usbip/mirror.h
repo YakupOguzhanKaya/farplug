@@ -21,9 +21,10 @@
 typedef struct {
     /* Called once per accepted submit, with the host's own seqnum. `data` is
      * the IN payload for a completed read and NULL otherwise; `len` is the
-     * number of bytes actually moved. */
+     * number of bytes actually moved. `descs` carries the per-packet report of
+     * an isochronous transfer, and is NULL for everything else. */
     int (*complete)(void *ctx, uint32_t seq, int32_t status, const uint8_t *data,
-                    size_t len);
+                    size_t len, const usbip_iso_desc_t *descs, size_t n_descs);
     void *ctx;
 } usbip_mirror_hooks_t;
 

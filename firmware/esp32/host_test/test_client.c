@@ -2,6 +2,8 @@
  * is exercised without root and without vhci_hcd.
  *
  * It does the import, then GET_DESCRIPTOR, a bulk OUT and a bulk IN. */
+#define _POSIX_C_SOURCE 200809L /* nanosleep under -std=c11 on glibc */
+
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -9,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "usbip_proto.h"
@@ -357,7 +360,7 @@ int main(int argc, char **argv) {
             break;
         }
         CHECK(st == USBIP_STATUS_DEVICE_BUSY);
-        usleep(20000);
+        nanosleep(&(struct timespec){.tv_nsec = 20 * 1000 * 1000}, NULL);
         if (attempt == 49) {
             CHECK(!"device never released after the unplug");
         }

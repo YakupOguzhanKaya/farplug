@@ -1,0 +1,16 @@
+# Alternative profile: the ESP32-S3 Super Mini (4 MB flash, 2 MB quad PSRAM),
+# whose one USB-C port is both the flashing port and the USB host, so the
+# console goes away once a device is plugged in.
+#
+#   idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults.supermini" build
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+# Two app slots, so an update can be written while the old one runs.
+CONFIG_PARTITION_TABLE_TWO_OTA_LARGE=y
+
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_QUAD=y
+CONFIG_SPIRAM_SPEED_80M=y
+
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_LWIP_MAX_SOCKETS=8

@@ -2,5 +2,5 @@ build/
 build-*/
 sdkconfig
 sdkconfig.old
-sdkconfig.n16r8
+sdkconfig.supermini
 managed_components/

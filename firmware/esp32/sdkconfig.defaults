@@ -1,17 +1,17 @@
-# Defaults for the ESP32-S3 Super Mini: 4 MB flash, 2 MB quad PSRAM, one USB-C
-# port that is both the flashing port and the USB host. This is the default
-# profile, because it is the smallest board the firmware runs on.
+# Defaults for the board the server is built for: a dev board with an
+# ESP32-S3-WROOM-1 N16R8 module (16 MB flash, 8 MB octal PSRAM) and two USB-C
+# ports. The device goes on the native USB port while the console keeps
+# working on the UART port.
 #
-# For a dev board with an ESP32-S3-WROOM-1 N16R8 (16 MB flash, 8 MB octal
-# PSRAM, two USB-C ports):
-#   idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults.n16r8" build
+# For the ESP32-S3 Super Mini (4 MB flash, 2 MB quad PSRAM, one USB-C port):
+#   idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults.supermini" build
 CONFIG_IDF_TARGET="esp32s3"
-CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 # Two app slots, so an update can be written while the old one runs.
 CONFIG_PARTITION_TABLE_TWO_OTA_LARGE=y
 
 CONFIG_SPIRAM=y
-CONFIG_SPIRAM_MODE_QUAD=y
+CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
 
 # The USB/IP session task and the event task both do real work on their stacks.

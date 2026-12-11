@@ -4,6 +4,7 @@
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lwip/netdb.h"
 #include "lwip/sockets.h"
@@ -22,6 +23,26 @@ static const char *TAG = "bridge";
 /* One session at a time, so the mirror the gadget drives can live here. */
 static usbip_mirror_t s_mirror;
 static uint8_t s_mirror_buf[512];
+
+/* URBs are submitted from the gadget's worker and from the TinyUSB task, and
+ * the reader updates the pending table; all of it under this lock. */
+static SemaphoreHandle_t s_io_lock;
+static SemaphoreHandle_t s_reader_done;
+static volatile bool s_link_dead;
+
+static void io_lock(void *ctx) {
+    (void)ctx;
+    xSemaphoreTake(s_io_lock, portMAX_DELAY);
+}
+
+static void io_unlock(void *ctx) {
+    (void)ctx;
+    xSemaphoreGive(s_io_lock);
+}
+
+static void io_shutdown(void *ctx) {
+    shutdown(*(int *)ctx, SHUT_RDWR);
+}
 
 static int dial(const char *host, int port) {
     struct addrinfo hints = {0};
@@ -116,12 +137,12 @@ static void fetch_string(usbip_client_t *c, uint8_t index, char *out, size_t cap
     out[n] = 0;
 }
 
-static void probe(usbip_client_t *c) {
+static bool probe(usbip_client_t *c) {
     uint8_t device[18];
     size_t len = 0;
     if (fetch_descriptor(c, USB_DT_DEVICE, 0, device, sizeof(device), &len) != 0 || len < 18) {
         ESP_LOGW(TAG, "no device descriptor");
-        return;
+        return false;
     }
     uint16_t vid = (uint16_t)(device[8] | (device[9] << 8));
     uint16_t pid = (uint16_t)(device[10] | (device[11] << 8));
@@ -130,7 +151,7 @@ static void probe(usbip_client_t *c) {
     size_t hdr = 0;
     if (fetch_descriptor(c, USB_DT_CONFIG, 0, config, 9, &hdr) != 0 || hdr < 9) {
         ESP_LOGW(TAG, "%04x:%04x, no configuration descriptor", vid, pid);
-        return;
+        return false;
     }
     size_t total = (size_t)config[2] | ((size_t)config[3] << 8);
     if (total > sizeof(config)) {
@@ -139,13 +160,13 @@ static void probe(usbip_client_t *c) {
     size_t got = 0;
     if (fetch_descriptor(c, USB_DT_CONFIG, 0, config, total, &got) != 0) {
         ESP_LOGW(TAG, "%04x:%04x, configuration read failed", vid, pid);
-        return;
+        return false;
     }
 
     usb_config_info_t info;
     if (!usb_parse_config(config, got, &info)) {
         ESP_LOGW(TAG, "%04x:%04x, descriptors do not parse", vid, pid);
-        return;
+        return false;
     }
 
     ESP_LOGI(TAG, "%04x:%04x, %u interface(s), %u endpoint(s), %zu bytes", vid, pid,
@@ -169,10 +190,11 @@ static void probe(usbip_client_t *c) {
         map[i].remote = info.endpoints[i].address;
         map[i].type = info.endpoints[i].attributes & 0x03u;
         map[i].max_packet = info.endpoints[i].max_packet > 64 ? 64 : info.endpoints[i].max_packet;
+        map[i].remote_max_packet = info.endpoints[i].max_packet;
     }
     if (!usb_rewrite_endpoints(config, got, mirrored, n)) {
         ESP_LOGW(TAG, "endpoint rewrite failed");
-        return;
+        return false;
     }
 
     char manufacturer[40] = {0};
@@ -182,14 +204,20 @@ static void probe(usbip_client_t *c) {
     fetch_string(c, device[15], product, sizeof(product));
     fetch_string(c, device[16], serial, sizeof(serial));
 
-    if (gadget_store(device, 18, config, got, map, n, manufacturer, product, serial) ==
-        ESP_OK) {
-        s_mirror.client = *c;
-        s_mirror.buf = s_mirror_buf;
-        s_mirror.cap = sizeof(s_mirror_buf);
-        console_stop();
-        gadget_install(&s_mirror);
+    return gadget_store(device, 18, config, got, map, n, manufacturer, product, serial) ==
+           ESP_OK;
+}
+
+/* Takes the device's replies as they come and hands them to the gadget. When
+ * the connection dies (the server went away, Wi-Fi dropped, the device was
+ * unplugged there), the bridge starts over. */
+static void reader_task(void *arg) {
+    (void)arg;
+    while (usbip_mirror_pump(&s_mirror) == 0) {
     }
+    s_link_dead = true;
+    xSemaphoreGive(s_reader_done);
+    vTaskDelete(NULL);
 }
 
 static void bridge_task(void *arg) {
@@ -249,21 +277,51 @@ static void bridge_task(void *arg) {
             continue;
         }
 
+        if (!probe(&client)) {
+            close(fd);
+            vTaskDelay(pdMS_TO_TICKS(3000));
+            continue;
+        }
+
+        s_mirror.client = client;
+        s_mirror.client.io.lock = io_lock;
+        s_mirror.client.io.unlock = io_unlock;
+        s_mirror.client.io.shutdown = io_shutdown;
+        s_mirror.buf = s_mirror_buf;
+        s_mirror.cap = sizeof(s_mirror_buf);
+        s_link_dead = false;
+
+        console_stop();
+        if (gadget_install(&s_mirror) != ESP_OK) {
+            close(fd);
+            console_start();
+            vTaskDelay(pdMS_TO_TICKS(3000));
+            continue;
+        }
+        /* Only now: the gadget has taken over the mirror's hooks. */
+        xTaskCreate(reader_task, "usbip_rx", 4096, NULL, 5, NULL);
         http_set_attached(true);
-        probe(&client);
 
         /* Hold the session until the config changes or the link dies. */
-        while (config_generation() == gen) {
+        while (config_generation() == gen && !s_link_dead) {
             vTaskDelay(pdMS_TO_TICKS(500));
+        }
+        if (s_link_dead) {
+            ESP_LOGW(TAG, "lost %s, reconnecting", cfg->server);
+        } else {
+            ESP_LOGI(TAG, "reconfiguring");
         }
         http_set_attached(false);
         gadget_uninstall();
+        shutdown(fd, SHUT_RDWR);
+        xSemaphoreTake(s_reader_done, portMAX_DELAY);
         close(fd);
         console_start();
-        ESP_LOGI(TAG, "reconfiguring");
     }
 }
 
 void bridge_start(dongle_config_t *cfg) {
+    s_io_lock = xSemaphoreCreateMutex();
+    s_reader_done = xSemaphoreCreateBinary();
     xTaskCreate(bridge_task, "bridge", 8192, cfg, 5, NULL);
 }

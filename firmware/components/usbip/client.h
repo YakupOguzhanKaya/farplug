@@ -3,6 +3,12 @@
  * The server (session.c) exports one device; this imports it and then carries
  * URBs in both directions, so a USB gadget can sit on top and present the
  * remote device to a host that has no USB/IP driver.
+ *
+ * Once imported, URBs are asynchronous: any task may submit (writes are
+ * serialised by io.lock), and one reader task takes the replies as they come,
+ * in whatever order the device finishes them. A read pending on an idle
+ * endpoint therefore never holds up a write. The blocking helpers at the end
+ * are for the descriptor reads before the reader starts, and for tests.
  */
 #pragma once
 
@@ -10,6 +16,7 @@
 #include "usbip_proto.h"
 
 #define USBIP_CLIENT_MAX_INTERFACES 8
+#define USBIP_CLIENT_MAX_PENDING 32
 
 /* One device as the server advertised it. */
 typedef struct {
@@ -19,12 +26,36 @@ typedef struct {
     char path[USBIP_PATH_LEN];
 } usbip_remote_t;
 
+/* A submitted URB waiting for its reply. A RET_SUBMIT does not say whether a
+ * payload follows; only the direction remembered here does. */
+typedef struct {
+    uint32_t seqnum;
+    uint32_t tag;
+    bool in;
+    bool used;
+} usbip_client_pending_t;
+
 typedef struct {
     usbip_io_t io;
     /* Assigned by the server in the import reply; every URB must carry it. */
     uint32_t devid;
     uint32_t seq;
+    /* Guarded by io.lock. */
+    usbip_client_pending_t pending[USBIP_CLIENT_MAX_PENDING];
+    /* Unlinks in flight; their reply carries the unlink's own seqnum. */
+    usbip_client_pending_t unlinks[4];
 } usbip_client_t;
+
+/* The header of one reply, before its payload is read. */
+typedef struct {
+    uint32_t command; /* RET_SUBMIT or RET_UNLINK */
+    uint32_t seqnum;
+    uint32_t tag;     /* the tag given to submit, or to send_unlink */
+    bool in;
+    int32_t status;
+    size_t actual;    /* bytes moved; for IN, the payload that follows */
+    size_t packets;   /* isochronous descriptors after the payload */
+} usbip_client_reply_t;
 
 /* Reads the device list into `out`. Returns the number found (0 is a valid
  * answer: nothing plugged in), or -1 on a protocol or transport error. */
@@ -36,10 +67,31 @@ int usbip_client_list(const usbip_io_t *io, usbip_remote_t *out, int cap);
 int usbip_client_import(usbip_client_t *c, const char *busid, usbip_remote_t *out,
                         uint32_t *status);
 
-/* Runs one URB. For OUT, `data` holds urb->length bytes; for IN it is a buffer
- * of `cap` bytes to fill. `*actual` is the transferred length and `*status` is
- * 0 or a negative errno. Returns 0 when the URB was answered, -1 when the
- * connection or the device went away. */
+/* Sends one URB without waiting for it. `tag` comes back with the reply. For
+ * OUT, `data` holds urb->length bytes. Returns 0, or -1 when the connection
+ * failed or too many URBs are pending. */
+int usbip_client_submit(usbip_client_t *c, const usbip_submit_t *urb, const uint8_t *data,
+                        uint32_t tag, uint32_t *seqnum);
+
+/* Asks the server to cancel a pending URB. Its RET_UNLINK carries `*seqnum`
+ * and `tag`; with ECONNRESET the URB is gone, with 0 its own reply came
+ * first. */
+int usbip_client_send_unlink(usbip_client_t *c, uint32_t victim, uint32_t tag,
+                             uint32_t *seqnum);
+
+/* Reads the next reply's header. Must be followed by read_payload for that
+ * reply. One task only. Returns 0, or -1 when the connection is gone or the
+ * reply answers nothing we sent. */
+int usbip_client_read_header(usbip_client_t *c, usbip_client_reply_t *r);
+
+/* Reads the payload and isochronous descriptors of the reply just read. Up to
+ * `cap` bytes land in `data` (NULL drops them); the rest is drained so the
+ * stream stays aligned, and r->actual is clamped to what was kept. */
+int usbip_client_read_payload(usbip_client_t *c, usbip_client_reply_t *r, uint8_t *data,
+                              size_t cap, usbip_iso_desc_t *descs, size_t max_descs);
+
+/* Blocking: runs one URB and waits for its reply, dropping any other reply
+ * that arrives first. For use before a reader task exists. */
 int usbip_client_transfer(usbip_client_t *c, const usbip_submit_t *urb, uint8_t *data,
                           size_t cap, size_t *actual, int32_t *status);
 
@@ -50,6 +102,6 @@ int usbip_client_transfer_ex(usbip_client_t *c, const usbip_submit_t *urb, uint8
                              size_t cap, size_t *actual, int32_t *status,
                              usbip_iso_desc_t *descs, size_t max_descs, size_t *n_descs);
 
-/* Best-effort cancel of a seqnum already submitted; consumes any reply still
- * pending for it. Returns 0 when the unlink was acknowledged. */
+/* Blocking: cancels `victim` and waits for the RET_UNLINK. Returns 0 when the
+ * unlink was acknowledged. */
 int usbip_client_unlink(usbip_client_t *c, uint32_t victim);

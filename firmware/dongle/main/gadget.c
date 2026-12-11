@@ -5,6 +5,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "tinyusb.h"
 #include "tinyusb_default_config.h"
@@ -15,17 +16,60 @@
  * own class, and mirror.c is what this one forwards to. */
 #include "usbd_pvt.h"
 
+#include "descriptors.h"
+
 static const char *TAG = "gadget";
 
 #define DESCRIPTOR_MAX 256
 #define STRING_MAX 40
 #define PACKET_MAX 64
+/* One remote URB: a whole high-speed packet, so a USB 2.0 device behind a
+ * Linux server is never asked for less than it sends (that is an overflow). */
+#define CHUNK 512
+/* OUT URBs in flight per endpoint before the host is made to wait (NAK). */
+#define MAX_OUT_INFLIGHT 2
+/* Tag of a control transfer; endpoint transfers are tagged with their index. */
+#define TAG_CONTROL 0xffu
+#define CONTROL_TIMEOUT_MS 5000
+/* A partial write is sent on when the host has been quiet for a tick. At least
+ * one tick, also as the worker's wait: in milliseconds it can round to zero
+ * and the worker would spin. */
+#define OUT_FLUSH_TICKS 1
 
-/* One completion waiting for the worker. */
+typedef enum {
+    EV_START,   /* the host configured us: open for business */
+    EV_RESET,   /* bus reset: nothing of ours is armed any more */
+    EV_OUT,     /* the host wrote a packet */
+    EV_IN_DONE, /* the host read what we armed */
+    EV_REPLY,   /* the device answered a URB */
+    EV_CLEAR,   /* the host cleared a halt */
+} event_kind_t;
+
 typedef struct {
-    uint8_t endpoint; /* index into s_endpoints */
-    uint16_t length;
+    event_kind_t kind;
+    uint8_t idx;
+    uint16_t len;
+    int32_t status;
 } gadget_event_t;
+
+typedef struct {
+    /* IN: one URB at a time to the device, then its data to the host. */
+    bool waiting;
+    bool sending;
+    bool zlp_after;
+    uint16_t in_len;
+    uint8_t in_buf[CHUNK];
+    bool retry;
+    TickType_t retry_at;
+    /* OUT: host packets gathered into one URB. */
+    bool armed;
+    uint8_t inflight;
+    uint8_t packet[PACKET_MAX];
+    uint16_t acc_len;
+    uint8_t acc[CHUNK];
+    TickType_t last_packet;
+    bool halted;
+} ep_state_t;
 
 static uint8_t s_device[18];
 static size_t s_device_len;
@@ -34,64 +78,31 @@ static size_t s_config_len;
 static gadget_endpoint_t s_endpoints[GADGET_MAX_ENDPOINTS];
 static size_t s_endpoint_count;
 static char s_strings[3][STRING_MAX];
-static const char *s_string_ptrs[3];
+static const char *s_string_ptrs[4];
 
 static usbip_mirror_t *s_mirror;
 static bool s_installed;
-static bool s_worker;
 static uint8_t s_rhport;
 
+/* Endpoint state belongs to the worker; the reader and TinyUSB only queue. */
 static QueueHandle_t s_events;
-static uint8_t s_out_buf[GADGET_MAX_ENDPOINTS][PACKET_MAX];
-static uint16_t s_out_len[GADGET_MAX_ENDPOINTS];
-static bool s_out_armed[GADGET_MAX_ENDPOINTS];
-static bool s_in_armed[GADGET_MAX_ENDPOINTS];
-static uint8_t s_in_buf[GADGET_MAX_ENDPOINTS][PACKET_MAX];
-/* The mirror is synchronous, so at most one IN transfer is in flight. */
-static int s_in_flight = -1;
+static ep_state_t s_eps[GADGET_MAX_ENDPOINTS];
+/* Held while TinyUSB is touched from the worker, and while it is torn down. */
+static SemaphoreHandle_t s_usb_lock;
+static volatile bool s_active;
+static TaskHandle_t s_worker;
 
-/* Control transfers are done in two steps when the host sends data: the setup
- * stage receives into a buffer, the data stage forwards it. */
+/* A control transfer forwarded from the TinyUSB task, which waits for it. */
+static SemaphoreHandle_t s_ctrl_done;
 static uint8_t s_ctrl_buf[256];
 static uint8_t s_ctrl_setup[8];
-static bool s_ctrl_out_pending;
-static bool s_ctrl_capture;
 static size_t s_ctrl_len;
 static int32_t s_ctrl_status;
+static bool s_ctrl_out_pending;
 
-/* Called by the mirror when the device answered. An IN completion becomes a
- * transfer to the host; an OUT completion needs nothing. */
-static int gadget_complete(void *ctx, uint32_t seq, int32_t status, const uint8_t *data,
-                           size_t len, const usbip_iso_desc_t *descs, size_t n_descs) {
-    (void)ctx;
-    (void)seq;
-    (void)descs;
-    (void)n_descs;
-    if (s_ctrl_capture) {
-        if (data != NULL && len <= sizeof(s_ctrl_buf)) {
-            memcpy(s_ctrl_buf, data, len);
-        }
-        s_ctrl_len = status == 0 ? len : 0;
-        s_ctrl_status = status;
-        return 0;
-    }
-
-    int idx = s_in_flight;
-    if (idx < 0 || (s_endpoints[idx].mirror & 0x80u) == 0) {
-        return 0;
-    }
-    if (status != 0 || len == 0 || data == NULL) {
-        return 0;
-    }
-    if (len > PACKET_MAX) {
-        len = PACKET_MAX;
-    }
-    memcpy(s_in_buf[idx], data, len);
-    if (usbd_edpt_xfer(s_rhport, s_endpoints[idx].mirror, s_in_buf[idx], (uint16_t)len,
-                       false)) {
-        s_in_armed[idx] = true;
-    }
-    return 0;
+static void post(event_kind_t kind, uint8_t idx, uint16_t len, int32_t status) {
+    gadget_event_t ev = {.kind = kind, .idx = idx, .len = len, .status = status};
+    xQueueSend(s_events, &ev, 0);
 }
 
 static int endpoint_index(uint8_t mirror_addr) {
@@ -103,14 +114,258 @@ static int endpoint_index(uint8_t mirror_addr) {
     return -1;
 }
 
-static void arm_out(int rhport, int idx) {
-    if (s_out_armed[idx]) {
+static bool is_in(int idx) {
+    return (s_endpoints[idx].mirror & 0x80u) != 0;
+}
+
+/* --- completions, from the reader task ----------------------------------- */
+
+static void on_complete(void *ctx, uint32_t tag, int32_t status, const uint8_t *data,
+                        size_t len, const usbip_iso_desc_t *descs, size_t n_descs) {
+    (void)ctx;
+    (void)descs;
+    (void)n_descs;
+    if (tag == TAG_CONTROL) {
+        size_t n = len < sizeof(s_ctrl_buf) ? len : sizeof(s_ctrl_buf);
+        if (data != NULL && n > 0) {
+            memcpy(s_ctrl_buf, data, n);
+        }
+        s_ctrl_len = n;
+        s_ctrl_status = status;
+        xSemaphoreGive(s_ctrl_done);
         return;
     }
+    if (tag >= s_endpoint_count) {
+        return;
+    }
+    if (is_in((int)tag)) {
+        /* Safe without a lock: the buffer is only refilled by the one URB
+         * outstanding, and only sent once this event is handled. */
+        size_t n = len < CHUNK ? len : CHUNK;
+        if (data != NULL && n > 0) {
+            memcpy(s_eps[tag].in_buf, data, n);
+        }
+        len = n;
+    }
+    post(EV_REPLY, (uint8_t)tag, (uint16_t)len, status);
+}
+
+/* --- the worker ---------------------------------------------------------- */
+
+static usbip_submit_t build_urb(int idx, bool in, size_t length) {
+    usbip_submit_t urb;
+    memset(&urb, 0, sizeof(urb));
+    urb.ep = s_endpoints[idx].remote & 0x0fu;
+    urb.direction = in ? USBIP_DIR_IN : USBIP_DIR_OUT;
+    urb.length = (uint32_t)length;
+    return urb;
+}
+
+/* How much to ask the device for at once. A bulk read may span several
+ * packets and ends at the first short one. An interrupt read is one report:
+ * asking for more would wait for a second report. */
+static size_t in_request(int idx) {
+    if (s_endpoints[idx].type == USB_XFER_INTERRUPT) {
+        size_t n = s_endpoints[idx].remote_max_packet;
+        return n == 0 ? PACKET_MAX : (n > CHUNK ? CHUNK : n);
+    }
+    return CHUNK;
+}
+
+static void request_in(int idx) {
+    ep_state_t *ep = &s_eps[idx];
+    if (ep->waiting || ep->sending || ep->halted) {
+        return;
+    }
+    usbip_submit_t urb = build_urb(idx, true, in_request(idx));
+    if (usbip_mirror_submit(s_mirror, &urb, NULL, 0, (uint32_t)idx) == 0) {
+        ep->waiting = true;
+    }
+}
+
+static bool usb_xfer(int idx, uint8_t *buf, uint16_t len) {
     uint8_t addr = s_endpoints[idx].mirror;
-    if (usbd_edpt_xfer((uint8_t)rhport, addr, s_out_buf[idx], s_endpoints[idx].max_packet,
-                       false)) {
-        s_out_armed[idx] = true;
+    return usbd_edpt_claim(s_rhport, addr) && usbd_edpt_xfer(s_rhport, addr, buf, len, false);
+}
+
+static void arm_out(int idx) {
+    ep_state_t *ep = &s_eps[idx];
+    if (ep->armed || ep->halted || ep->inflight >= MAX_OUT_INFLIGHT) {
+        return;
+    }
+    if (usb_xfer(idx, ep->packet, s_endpoints[idx].max_packet)) {
+        ep->armed = true;
+    }
+}
+
+static void flush_out(int idx) {
+    ep_state_t *ep = &s_eps[idx];
+    if (ep->acc_len == 0) {
+        return;
+    }
+    usbip_submit_t urb = build_urb(idx, false, ep->acc_len);
+    if (usbip_mirror_submit(s_mirror, &urb, ep->acc, ep->acc_len, (uint32_t)idx) == 0) {
+        ep->inflight++;
+    }
+    ep->acc_len = 0;
+}
+
+/* A packet from the host. A full-speed device takes each full packet as it
+ * comes. A high-speed one would take a 64-byte URB as a short packet, the end
+ * of the transfer, so packets are gathered until a short one, a full 512, or
+ * a pause. */
+static void on_out(int idx, uint16_t len) {
+    ep_state_t *ep = &s_eps[idx];
+    ep->armed = false;
+    if (len > PACKET_MAX) {
+        len = PACKET_MAX;
+    }
+    memcpy(ep->acc + ep->acc_len, ep->packet, len);
+    ep->acc_len = (uint16_t)(ep->acc_len + len);
+    ep->last_packet = xTaskGetTickCount();
+    bool short_packet = len < s_endpoints[idx].max_packet;
+    if (short_packet || ep->acc_len + PACKET_MAX > CHUNK ||
+        s_endpoints[idx].remote_max_packet <= s_endpoints[idx].max_packet) {
+        flush_out(idx);
+    }
+    arm_out(idx);
+}
+
+static void on_reply(int idx, uint16_t len, int32_t status) {
+    ep_state_t *ep = &s_eps[idx];
+    uint8_t addr = s_endpoints[idx].mirror;
+
+    if (!is_in(idx)) {
+        if (ep->inflight > 0) {
+            ep->inflight--;
+        }
+        if (status == -USBIP_EPIPE) {
+            ep->halted = true;
+            usbd_edpt_stall(s_rhport, addr);
+        }
+        arm_out(idx);
+        return;
+    }
+
+    ep->waiting = false;
+    if (status == -USBIP_EPIPE) {
+        /* The device stalled: so do we, and the host clears it with
+         * CLEAR_FEATURE, which goes to the device too. */
+        ep->halted = true;
+        usbd_edpt_stall(s_rhport, addr);
+        return;
+    }
+    if (status != 0) {
+        /* Tried again shortly, from the worker's tick, so a device that keeps
+         * failing does not get hammered. */
+        ESP_LOGW(TAG, "read on %02x failed: %d", s_endpoints[idx].remote, (int)status);
+        ep->retry = true;
+        ep->retry_at = xTaskGetTickCount() + pdMS_TO_TICKS(100);
+        return;
+    }
+
+    /* Our packets are 64 bytes. A transfer that the device ended short, on a
+     * multiple of 64, looks unfinished to the host unless a zero-length
+     * packet follows; one that came back empty is that packet. */
+    uint16_t mps = s_endpoints[idx].max_packet;
+    ep->zlp_after = len > 0 && len < in_request(idx) && mps != 0 && len % mps == 0 &&
+                    s_endpoints[idx].type == USB_XFER_BULK;
+    ep->in_len = len;
+    if (usb_xfer(idx, ep->in_buf, len)) {
+        ep->sending = true;
+    } else {
+        ESP_LOGW(TAG, "cannot hand %u bytes to the host on %02x", len, addr);
+    }
+}
+
+static void on_in_done(int idx) {
+    ep_state_t *ep = &s_eps[idx];
+    ep->sending = false;
+    if (ep->zlp_after) {
+        ep->zlp_after = false;
+        if (usb_xfer(idx, ep->in_buf, 0)) {
+            ep->sending = true;
+            return;
+        }
+    }
+    request_in(idx);
+}
+
+static void on_start(void) {
+    for (size_t i = 0; i < s_endpoint_count; i++) {
+        ep_state_t *ep = &s_eps[i];
+        /* Endpoints were just opened: nothing is armed or being sent. URBs
+         * already at the device still come back and are accounted for. */
+        ep->armed = false;
+        ep->sending = false;
+        ep->zlp_after = false;
+        ep->halted = false;
+        ep->acc_len = 0;
+        if (is_in((int)i)) {
+            request_in((int)i);
+        } else {
+            arm_out((int)i);
+        }
+    }
+}
+
+static void handle(const gadget_event_t *ev) {
+    int idx = ev->idx;
+    switch (ev->kind) {
+    case EV_START:
+        on_start();
+        break;
+    case EV_RESET:
+        for (size_t i = 0; i < s_endpoint_count; i++) {
+            s_eps[i].armed = false;
+            s_eps[i].sending = false;
+        }
+        break;
+    case EV_OUT:
+        on_out(idx, ev->len);
+        break;
+    case EV_IN_DONE:
+        on_in_done(idx);
+        break;
+    case EV_REPLY:
+        on_reply(idx, ev->len, ev->status);
+        break;
+    case EV_CLEAR:
+        s_eps[idx].halted = false;
+        if (is_in(idx)) {
+            request_in(idx);
+        } else {
+            arm_out(idx);
+        }
+        break;
+    }
+}
+
+static void worker_task(void *arg) {
+    (void)arg;
+    for (;;) {
+        gadget_event_t ev;
+        bool got = xQueueReceive(s_events, &ev, OUT_FLUSH_TICKS) == pdTRUE;
+        xSemaphoreTake(s_usb_lock, portMAX_DELAY);
+        if (s_active) {
+            if (got && (ev.kind == EV_START || ev.kind == EV_RESET ||
+                        ev.idx < s_endpoint_count)) {
+                handle(&ev);
+            }
+            TickType_t now = xTaskGetTickCount();
+            for (size_t i = 0; i < s_endpoint_count; i++) {
+                ep_state_t *ep = &s_eps[i];
+                if (ep->acc_len > 0 && now - ep->last_packet >= OUT_FLUSH_TICKS) {
+                    flush_out((int)i);
+                    arm_out((int)i);
+                }
+                if (ep->retry && (int32_t)(now - ep->retry_at) >= 0) {
+                    ep->retry = false;
+                    request_in((int)i);
+                }
+            }
+        }
+        xSemaphoreGive(s_usb_lock);
     }
 }
 
@@ -124,15 +379,10 @@ static bool gd_deinit(void) {
 
 static void gd_reset(uint8_t rhport) {
     (void)rhport;
-    for (size_t i = 0; i < s_endpoint_count; i++) {
-        s_out_armed[i] = false;
-        s_in_armed[i] = false;
-        s_out_len[i] = 0;
-    }
+    post(EV_RESET, 0, 0, 0);
 }
 
-/* Called once per interface when the host sets the configuration: this is
- * where the endpoints are opened and the first OUT transfer is armed. */
+/* Called once per interface when the host sets the configuration. */
 static uint16_t gd_open(uint8_t rhport, tusb_desc_interface_t const *itf, uint16_t max_len) {
     if (itf->bLength < sizeof(tusb_desc_interface_t)) {
         return 0;
@@ -141,37 +391,49 @@ static uint16_t gd_open(uint8_t rhport, tusb_desc_interface_t const *itf, uint16
     uint8_t const *desc = (uint8_t const *)itf + itf->bLength;
     uint8_t const *end = (uint8_t const *)itf + max_len;
 
+    /* Class-specific descriptors (HID, CDC functional) sit between the
+     * interface and its endpoints; they are ours to skip. */
     while (desc + 2 <= end && consumed + 2 <= max_len) {
-        if (desc[1] != TUSB_DESC_ENDPOINT || desc[0] < sizeof(tusb_desc_endpoint_t)) {
+        if (desc[1] == TUSB_DESC_INTERFACE || desc[1] == TUSB_DESC_INTERFACE_ASSOCIATION ||
+            desc[0] < 2) {
             break;
         }
-        tusb_desc_endpoint_t const *ep = (tusb_desc_endpoint_t const *)desc;
-        int idx = endpoint_index(ep->bEndpointAddress);
-        if (idx < 0 || !usbd_edpt_open(rhport, ep)) {
-            ESP_LOGW(TAG, "cannot open endpoint %02x", ep->bEndpointAddress);
-        } else if ((ep->bEndpointAddress & 0x80u) == 0) {
-            arm_out(rhport, idx);
+        if (desc[1] == TUSB_DESC_ENDPOINT && desc[0] >= sizeof(tusb_desc_endpoint_t)) {
+            tusb_desc_endpoint_t const *ep = (tusb_desc_endpoint_t const *)desc;
+            if (endpoint_index(ep->bEndpointAddress) < 0 || !usbd_edpt_open(rhport, ep)) {
+                ESP_LOGW(TAG, "cannot open endpoint %02x", ep->bEndpointAddress);
+            }
         }
-        consumed = (uint16_t)(consumed + ep->bLength);
-        desc += ep->bLength;
+        consumed = (uint16_t)(consumed + desc[0]);
+        desc += desc[0];
     }
+    post(EV_START, 0, 0, 0);
     return consumed;
 }
 
 static void setup_bytes(tusb_control_request_t const *r) {
+    uint16_t index = r->wIndex;
+    /* A request to an endpoint names it by our address; the device knows it
+     * by its own. */
+    if (r->bmRequestType_bit.recipient == TUSB_REQ_RCPT_ENDPOINT) {
+        int idx = endpoint_index((uint8_t)(index & 0xff));
+        if (idx >= 0) {
+            index = (uint16_t)((index & 0xff00u) | s_endpoints[idx].remote);
+        }
+    }
     s_ctrl_setup[0] = r->bmRequestType;
     s_ctrl_setup[1] = r->bRequest;
     s_ctrl_setup[2] = (uint8_t)(r->wValue & 0xff);
     s_ctrl_setup[3] = (uint8_t)(r->wValue >> 8);
-    s_ctrl_setup[4] = (uint8_t)(r->wIndex & 0xff);
-    s_ctrl_setup[5] = (uint8_t)(r->wIndex >> 8);
+    s_ctrl_setup[4] = (uint8_t)(index & 0xff);
+    s_ctrl_setup[5] = (uint8_t)(index >> 8);
     s_ctrl_setup[6] = (uint8_t)(r->wLength & 0xff);
     s_ctrl_setup[7] = (uint8_t)(r->wLength >> 8);
 }
 
-/* Runs one control transfer against the device. Blocks for the length of a
- * round trip, in the USB task: a class request that needs the device is rare,
- * and the alternative is a deferred state machine this does not need yet. */
+/* Runs one control transfer against the device and waits for it. This blocks
+ * the TinyUSB task for a round trip; the host allows a control request five
+ * seconds, and the reader task delivers the answer independently. */
 static bool forward_control(bool in, uint16_t len) {
     if (len > sizeof(s_ctrl_buf)) {
         return false;
@@ -182,26 +444,40 @@ static bool forward_control(bool in, uint16_t len) {
     urb.length = len;
     memcpy(urb.setup, s_ctrl_setup, 8);
 
-    s_ctrl_capture = true;
+    xSemaphoreTake(s_ctrl_done, 0);
     s_ctrl_status = -1;
     s_ctrl_len = 0;
-    int rc = usbip_mirror_submit(s_mirror, &urb, in ? NULL : s_ctrl_buf, in ? 0 : len);
-    s_ctrl_capture = false;
-    return rc == 0 && s_ctrl_status == 0;
+    if (usbip_mirror_submit(s_mirror, &urb, in ? NULL : s_ctrl_buf, in ? 0 : len,
+                            TAG_CONTROL) != 0) {
+        return false;
+    }
+    if (xSemaphoreTake(s_ctrl_done, pdMS_TO_TICKS(CONTROL_TIMEOUT_MS)) != pdTRUE) {
+        ESP_LOGW(TAG, "control request %02x/%02x timed out", s_ctrl_setup[0], s_ctrl_setup[1]);
+        return false;
+    }
+    return s_ctrl_status == 0;
 }
 
-/* Standard requests that the stack leaves to the owner of the endpoint, and
- * everything class- or vendor-specific, which belongs to the device. */
+/* Everything class- or vendor-specific, and the standard requests TinyUSB
+ * leaves to the owner of an interface or endpoint, belong to the device. */
 static bool gd_control_xfer(uint8_t rhport, uint8_t stage,
                             tusb_control_request_t const *request) {
     if (stage == CONTROL_STAGE_SETUP) {
         const bool standard = request->bmRequestType_bit.type == TUSB_REQ_TYPE_STANDARD;
         const bool to_endpoint = request->bmRequestType_bit.recipient == TUSB_REQ_RCPT_ENDPOINT;
-        if (standard && to_endpoint && request->bRequest == TUSB_REQ_CLEAR_FEATURE &&
-            request->wValue == TUSB_REQ_FEATURE_EDPT_HALT) {
-            /* Recovering from a stall we passed through: the endpoint state is
-             * ours, the device never saw it. */
-            usbd_edpt_clear_stall(rhport, (uint8_t)(request->wIndex & 0xff));
+        if (standard && to_endpoint) {
+            /* TinyUSB has already answered and cleared our side. A halt we
+             * passed through is real on the device too, so it is cleared
+             * there as well before the endpoint is used again. */
+            if (request->bRequest == TUSB_REQ_CLEAR_FEATURE &&
+                request->wValue == TUSB_REQ_FEATURE_EDPT_HALT) {
+                setup_bytes(request);
+                forward_control(false, 0);
+                int idx = endpoint_index((uint8_t)(request->wIndex & 0xff));
+                if (idx >= 0) {
+                    post(EV_CLEAR, (uint8_t)idx, 0, 0);
+                }
+            }
             return true;
         }
 
@@ -211,14 +487,16 @@ static bool gd_control_xfer(uint8_t rhport, uint8_t stage,
         if (len > sizeof(s_ctrl_buf)) {
             len = sizeof(s_ctrl_buf);
         }
-        if (!in) {
-            /* Wait for the data stage before forwarding: the payload is not
-             * here yet. */
+        if (!in && len > 0) {
+            /* The payload arrives in the data stage; forward it then. */
             s_ctrl_out_pending = true;
             return tud_control_xfer(rhport, request, s_ctrl_buf, len);
         }
-        if (!forward_control(true, len)) {
+        if (!forward_control(in, len)) {
             return false; /* the device stalled, so the host sees a stall */
+        }
+        if (!in) {
+            return tud_control_status(rhport, request);
         }
         return tud_control_xfer(rhport, request, s_ctrl_buf, (uint16_t)s_ctrl_len);
     }
@@ -234,6 +512,17 @@ static bool gd_control_xfer(uint8_t rhport, uint8_t stage,
     return true;
 }
 
+/* TinyUSB sends every vendor request here, whatever its recipient, never to a
+ * class driver. Serial adapters (FTDI, CP210x, CH34x) are configured this
+ * way. */
+bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
+                                tusb_control_request_t const *request) {
+    if (!s_active) {
+        return false;
+    }
+    return gd_control_xfer(rhport, stage, request);
+}
+
 static bool gd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result,
                        uint32_t xferred_bytes) {
     (void)rhport;
@@ -242,14 +531,11 @@ static bool gd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result,
         return false;
     }
     if ((ep_addr & 0x80u) != 0) {
-        s_in_armed[idx] = false;
-        return true;
+        post(EV_IN_DONE, (uint8_t)idx, 0, 0);
+    } else {
+        uint16_t len = (uint16_t)(result == XFER_RESULT_SUCCESS ? xferred_bytes : 0);
+        post(EV_OUT, (uint8_t)idx, len, 0);
     }
-
-    s_out_armed[idx] = false;
-    s_out_len[idx] = (uint16_t)(result == XFER_RESULT_SUCCESS ? xferred_bytes : 0);
-    gadget_event_t ev = {.endpoint = (uint8_t)idx, .length = s_out_len[idx]};
-    xQueueSend(s_events, &ev, 0);
     return true;
 }
 
@@ -272,56 +558,6 @@ usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count) {
     return s_drivers;
 }
 
-/* --- the worker ---------------------------------------------------------- */
-
-static usbip_submit_t build_urb(int idx, bool in, size_t length) {
-    usbip_submit_t urb;
-    memset(&urb, 0, sizeof(urb));
-    urb.ep = s_endpoints[idx].remote & 0x0fu;
-    urb.direction = in ? USBIP_DIR_IN : USBIP_DIR_OUT;
-    urb.length = (uint32_t)length;
-    return urb;
-}
-
-static void worker_task(void *arg) {
-    (void)arg;
-    for (;;) {
-        gadget_event_t ev;
-        if (xQueueReceive(s_events, &ev, pdMS_TO_TICKS(50)) == pdTRUE) {
-            int idx = ev.endpoint;
-            if (ev.length == 0) {
-                arm_out(s_rhport, idx);
-                continue;
-            }
-            usbip_submit_t urb = build_urb(idx, false, ev.length);
-            if (usbip_mirror_submit(s_mirror, &urb, s_out_buf[idx], ev.length) != 0) {
-                ESP_LOGW(TAG, "session lost on OUT");
-                vTaskDelay(pdMS_TO_TICKS(1000));
-            }
-            arm_out(s_rhport, idx);
-        }
-
-        /* Keep one IN transfer in flight per IN endpoint: a host reads by
-         * issuing IN tokens, and has no other way to ask. */
-        for (size_t i = 0; i < s_endpoint_count; i++) {
-            if ((s_endpoints[i].mirror & 0x80u) == 0 || s_in_armed[i]) {
-                continue;
-            }
-            usbip_submit_t urb = build_urb((int)i, true, s_endpoints[i].max_packet);
-            s_in_flight = (int)i;
-            int rc = usbip_mirror_submit(s_mirror, &urb, NULL, 0);
-            bool armed = s_in_armed[i];
-            s_in_flight = -1;
-            if (rc != 0) {
-                vTaskDelay(pdMS_TO_TICKS(1000));
-            } else if (!armed) {
-                /* Nothing to hand the host yet; do not spin on the device. */
-                vTaskDelay(pdMS_TO_TICKS(10));
-            }
-        }
-    }
-}
-
 /* --- installation -------------------------------------------------------- */
 
 esp_err_t gadget_store(const uint8_t *device, size_t device_len, const uint8_t *config,
@@ -339,11 +575,15 @@ esp_err_t gadget_store(const uint8_t *device, size_t device_len, const uint8_t *
     memcpy(s_endpoints, endpoints, n_endpoints * sizeof(*endpoints));
     s_endpoint_count = n_endpoints;
 
-    strncpy(s_strings[0], manufacturer != NULL ? manufacturer : "", STRING_MAX - 1);
-    strncpy(s_strings[1], product != NULL ? product : "", STRING_MAX - 1);
-    strncpy(s_strings[2], serial != NULL ? serial : "", STRING_MAX - 1);
+    /* esp_tinyusb serves strings from a table whose entry 0 is the language
+     * list, so the device's own indices are renumbered 1, 2 and 3. */
+    static const char langid[] = {0x09, 0x04}; /* en-US */
+    const char *names[3] = {manufacturer, product, serial};
+    s_string_ptrs[0] = langid;
     for (int i = 0; i < 3; i++) {
-        s_string_ptrs[i] = s_strings[i];
+        strncpy(s_strings[i], names[i] != NULL ? names[i] : "", STRING_MAX - 1);
+        s_string_ptrs[i + 1] = s_strings[i];
+        s_device[14 + i] = s_strings[i][0] != 0 ? (uint8_t)(i + 1) : 0;
     }
 
     ESP_LOGI(TAG, "stored %04x:%04x, %u endpoint(s)", s_device[8] | (s_device[9] << 8),
@@ -355,40 +595,51 @@ esp_err_t gadget_install(usbip_mirror_t *mirror) {
     if (s_device_len == 0 || s_config_len == 0) {
         return ESP_ERR_INVALID_STATE;
     }
+    if (s_events == NULL) {
+        s_events = xQueueCreate(32, sizeof(gadget_event_t));
+        s_usb_lock = xSemaphoreCreateMutex();
+        s_ctrl_done = xSemaphoreCreateBinary();
+        if (s_events == NULL || s_usb_lock == NULL || s_ctrl_done == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    if (s_installed) {
+        return ESP_OK;
+    }
+
     s_mirror = mirror;
-    mirror->hooks.complete = gadget_complete;
+    mirror->hooks.complete = on_complete;
+    mirror->hooks.unlinked = NULL;
     mirror->hooks.ctx = NULL;
 
-    if (!s_installed) {
-        if (s_events == NULL) {
-            s_events = xQueueCreate(8, sizeof(gadget_event_t));
-            if (s_events == NULL) {
-                return ESP_ERR_NO_MEM;
-            }
-        }
-        /* Events queued for the previous device mean nothing now. */
-        gadget_event_t drop;
-        while (xQueueReceive(s_events, &drop, 0) == pdTRUE) {
-        }
+    /* Events queued for the previous device mean nothing now. */
+    gadget_event_t drop;
+    while (xQueueReceive(s_events, &drop, 0) == pdTRUE) {
+    }
+    memset(s_eps, 0, sizeof(s_eps));
 
-        tinyusb_config_t cfg = TINYUSB_CONFIG_FULL_SPEED(NULL, NULL);
-        cfg.descriptor.device = (const tusb_desc_device_t *)s_device;
-        cfg.descriptor.full_speed_config = s_config;
-        cfg.descriptor.string = s_string_ptrs;
-        cfg.descriptor.string_count = 3;
+    tinyusb_config_t cfg = TINYUSB_CONFIG_FULL_SPEED(NULL, NULL);
+    cfg.descriptor.device = (const tusb_desc_device_t *)s_device;
+    cfg.descriptor.full_speed_config = s_config;
+    cfg.descriptor.string = s_string_ptrs;
+    cfg.descriptor.string_count = 4;
 
-        esp_err_t err = tinyusb_driver_install(&cfg);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "tinyusb_driver_install: %s", esp_err_to_name(err));
-            return err;
-        }
+    xSemaphoreTake(s_usb_lock, portMAX_DELAY);
+    esp_err_t err = tinyusb_driver_install(&cfg);
+    if (err == ESP_OK) {
         s_rhport = 0;
         s_installed = true;
-        if (!s_worker) {
-            s_worker = xTaskCreate(worker_task, "gadget", 6144, NULL, 4, NULL) == pdPASS;
-        }
-        ESP_LOGI(TAG, "enumerating to the host");
+        s_active = true;
     }
+    xSemaphoreGive(s_usb_lock);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "tinyusb_driver_install: %s", esp_err_to_name(err));
+        return err;
+    }
+    if (s_worker == NULL) {
+        xTaskCreate(worker_task, "gadget", 6144, NULL, 4, &s_worker);
+    }
+    ESP_LOGI(TAG, "enumerating to the host");
     return ESP_OK;
 }
 
@@ -396,7 +647,12 @@ void gadget_uninstall(void) {
     if (!s_installed) {
         return;
     }
+    xSemaphoreTake(s_usb_lock, portMAX_DELAY);
+    s_active = false;
     tinyusb_driver_uninstall();
     s_installed = false;
+    xSemaphoreGive(s_usb_lock);
+    /* A control request still waiting on the device gives up now. */
+    xSemaphoreGive(s_ctrl_done);
     ESP_LOGI(TAG, "gadget removed from the host");
 }

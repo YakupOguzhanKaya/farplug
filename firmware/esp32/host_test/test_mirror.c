@@ -52,32 +52,56 @@ static int write_full(void *ctx, const void *buf, size_t len) {
     return 0;
 }
 
-/* What the fake gadget records when a completion arrives. */
-struct host {
-    uint32_t seq;
+/* What the fake gadget records, per tag, when a completion arrives. */
+struct record {
+    bool done;
     int32_t status;
     size_t len;
     uint8_t data[64];
-    int completions;
-    size_t descs;
-    usbip_iso_desc_t desc[4];
+    bool unlinked;
+    bool cancelled;
 };
 
-static int on_complete(void *ctx, uint32_t seq, int32_t status, const uint8_t *data,
-                       size_t len, const usbip_iso_desc_t *descs, size_t n_descs) {
-    struct host *h = ctx;
-    h->descs = n_descs;
-    if (descs != NULL && n_descs <= 4) {
-        memcpy(h->desc, descs, n_descs * sizeof(descs[0]));
+static struct record records[256];
+static int completions;
+
+static void on_complete(void *ctx, uint32_t tag, int32_t status, const uint8_t *data,
+                        size_t len, const usbip_iso_desc_t *descs, size_t n_descs) {
+    (void)ctx;
+    (void)descs;
+    (void)n_descs;
+    struct record *r = &records[tag & 0xff];
+    r->done = true;
+    r->status = status;
+    r->len = len;
+    if (data != NULL && len <= sizeof(r->data)) {
+        memcpy(r->data, data, len);
     }
-    h->seq = seq;
-    h->status = status;
-    h->len = len;
-    h->completions++;
-    if (data != NULL && len <= sizeof(h->data)) {
-        memcpy(h->data, data, len);
+    completions++;
+}
+
+static void on_unlinked(void *ctx, uint32_t tag, bool cancelled) {
+    (void)ctx;
+    records[tag & 0xff].unlinked = true;
+    records[tag & 0xff].cancelled = cancelled;
+}
+
+/* Pumps replies until the record for `tag` is done (or unlinked). */
+static void pump_until(usbip_mirror_t *m, uint32_t tag) {
+    for (int i = 0; i < 16 && !records[tag].done && !records[tag].unlinked; i++) {
+        if (usbip_mirror_pump(m) != 0) {
+            CHECK(!"connection lost");
+            return;
+        }
     }
-    return 0;
+}
+
+static usbip_submit_t urb_for(uint32_t ep, uint32_t direction, uint32_t length) {
+    usbip_submit_t urb = {0};
+    urb.ep = ep;
+    urb.direction = direction;
+    urb.length = length;
+    return urb;
 }
 
 static void setup_get_descriptor(uint8_t setup[8], uint8_t type, uint16_t len) {
@@ -107,10 +131,9 @@ int main(int argc, char **argv) {
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 
     uint8_t scratch[256];
-    struct host host = {0};
     usbip_mirror_t m = {
         .client = {.io = {.read_full = read_full, .write_full = write_full, .ctx = &fd}},
-        .hooks = {.complete = on_complete, .ctx = &host},
+        .hooks = {.complete = on_complete, .unlinked = on_unlinked, .ctx = NULL},
         .buf = scratch,
         .cap = sizeof(scratch),
     };
@@ -121,99 +144,101 @@ int main(int argc, char **argv) {
     int rc = usbip_client_import(&m.client, "usb", &remote, &status);
     CHECK(rc == 0);
 
-    /* The host asks for the device descriptor; the completion must carry the
-     * payload and the host's own seqnum. */
-    usbip_submit_t urb = {0};
+    /* The host asks for the device descriptor; the completion carries the
+     * payload and the gadget's own tag. */
+    usbip_submit_t urb = urb_for(0, USBIP_DIR_IN, 18);
     setup_get_descriptor(urb.setup, 0x01, 18);
-    urb.seqnum = 0xabc;
-    urb.ep = 0;
-    urb.direction = USBIP_DIR_IN;
-    urb.length = 18;
-
-    rc = usbip_mirror_submit(&m, &urb, NULL, 0);
-    CHECK(rc == 0);
-    CHECK(host.completions == 1);
-    CHECK(host.seq == 0xabc);
-    CHECK(host.status == 0);
-    CHECK(host.len == 18);
-    CHECK(host.data[0] == 18);
-    CHECK((uint16_t)(host.data[8] | (host.data[9] << 8)) == 0x10c4);
+    CHECK(usbip_mirror_submit(&m, &urb, NULL, 0, 0x1) == 0);
+    pump_until(&m, 0x1);
+    CHECK(records[0x1].done);
+    CHECK(records[0x1].status == 0);
+    CHECK(records[0x1].len == 18);
+    CHECK(records[0x1].data[0] == 18);
+    CHECK((uint16_t)(records[0x1].data[8] | (records[0x1].data[9] << 8)) == 0x10c4);
 
     /* Host writes to the bulk OUT endpoint, then reads back the echo. */
-    urb = (usbip_submit_t){0};
-    urb.seqnum = 7;
-    urb.ep = 1;
-    urb.direction = USBIP_DIR_OUT;
-    urb.length = 5;
-    rc = usbip_mirror_submit(&m, &urb, (const uint8_t *)"hello", 5);
-    CHECK(rc == 0);
-    CHECK(host.seq == 7);
-    CHECK(host.status == 0);
-    CHECK(host.len == 5);
+    urb = urb_for(1, USBIP_DIR_OUT, 5);
+    CHECK(usbip_mirror_submit(&m, &urb, (const uint8_t *)"hello", 5, 7) == 0);
+    pump_until(&m, 7);
+    CHECK(records[7].status == 0);
+    CHECK(records[7].len == 5);
 
-    urb = (usbip_submit_t){0};
-    urb.seqnum = 8;
-    urb.ep = 2;
-    urb.direction = USBIP_DIR_IN;
-    urb.length = 5;
-    rc = usbip_mirror_submit(&m, &urb, NULL, 0);
-    CHECK(rc == 0);
-    CHECK(host.seq == 8);
-    CHECK(host.status == 0);
-    CHECK(host.len == 5);
-    CHECK(memcmp(host.data, "hello", 5) == 0);
+    urb = urb_for(2, USBIP_DIR_IN, 5);
+    CHECK(usbip_mirror_submit(&m, &urb, NULL, 0, 8) == 0);
+    pump_until(&m, 8);
+    CHECK(records[8].status == 0);
+    CHECK(records[8].len == 5);
+    CHECK(memcmp(records[8].data, "hello", 5) == 0);
+
+    /* The order a gadget really uses: a read is kept waiting on the device
+     * before the host has written anything. The write must still go through,
+     * and its echo then completes the read. */
+    urb = urb_for(2, USBIP_DIR_IN, 5);
+    CHECK(usbip_mirror_submit(&m, &urb, NULL, 0, 20) == 0);
+    urb = urb_for(1, USBIP_DIR_OUT, 5);
+    CHECK(usbip_mirror_submit(&m, &urb, (const uint8_t *)"world", 5, 21) == 0);
+    pump_until(&m, 20);
+    pump_until(&m, 21);
+    CHECK(records[21].done && records[21].status == 0);
+    CHECK(records[20].done && records[20].len == 5);
+    CHECK(memcmp(records[20].data, "world", 5) == 0);
 
     /* A stall is passed through as a status, not as data. */
-    urb = (usbip_submit_t){0};
+    urb = urb_for(0, USBIP_DIR_IN, 1);
     urb.setup[0] = 0xc0;
     urb.setup[1] = 0xff;
     urb.setup[6] = 1;
-    urb.seqnum = 9;
-    urb.ep = 0;
-    urb.direction = USBIP_DIR_IN;
-    urb.length = 1;
-    rc = usbip_mirror_submit(&m, &urb, NULL, 0);
-    CHECK(rc == 0);
-    CHECK(host.status == -32);
-    CHECK(host.len == 0);
+    CHECK(usbip_mirror_submit(&m, &urb, NULL, 0, 9) == 0);
+    pump_until(&m, 9);
+    CHECK(records[9].status == -32);
+    CHECK(records[9].len == 0);
 
     /* A class request goes through untouched and the device's answer comes
      * back: this is MSC's GET_MAX_LUN. */
-    urb = (usbip_submit_t){0};
+    urb = urb_for(0, USBIP_DIR_IN, 1);
     urb.setup[0] = 0xa1; /* class, interface, device-to-host */
     urb.setup[1] = 0xfe;
-    urb.setup[4] = 0; /* interface 0 */
     urb.setup[6] = 1;
-    urb.seqnum = 11;
-    urb.ep = 0;
-    urb.direction = USBIP_DIR_IN;
-    urb.length = 1;
-    rc = usbip_mirror_submit(&m, &urb, NULL, 0);
-    CHECK(rc == 0);
-    CHECK(host.status == 0);
-    CHECK(host.len == 1);
-    CHECK(host.data[0] == 0);
+    CHECK(usbip_mirror_submit(&m, &urb, NULL, 0, 11) == 0);
+    pump_until(&m, 11);
+    CHECK(records[11].status == 0);
+    CHECK(records[11].len == 1);
+    CHECK(records[11].data[0] == 0);
 
-    /* A gadget that claims more OUT data than it hands over is refused. */
-    urb = (usbip_submit_t){0};
-    urb.seqnum = 10;
-    urb.ep = 1;
-    urb.direction = USBIP_DIR_OUT;
-    urb.length = 8;
-    rc = usbip_mirror_submit(&m, &urb, (const uint8_t *)"hi", 2);
-    CHECK(rc == 0);
-    CHECK(host.status == -22);
-    CHECK(host.len == 0);
+    /* A gadget that claims more OUT data than it hands over is refused at
+     * once, without a round trip. */
+    urb = urb_for(1, USBIP_DIR_OUT, 8);
+    CHECK(usbip_mirror_submit(&m, &urb, (const uint8_t *)"hi", 2, 10) == 0);
+    CHECK(records[10].done);
+    CHECK(records[10].status == -22);
+    CHECK(records[10].len == 0);
 
-    /* Unlink of an already finished transfer is acknowledged. */
-    rc = usbip_mirror_unlink(&m, 7);
-    CHECK(rc == 0);
+    /* Unlinking a read that is still waiting cancels it: the server confirms,
+     * and the read never completes. */
+    urb = urb_for(2, USBIP_DIR_IN, 8);
+    CHECK(usbip_mirror_submit(&m, &urb, NULL, 0, 30) == 0);
+    CHECK(usbip_mirror_unlink(&m, 30) == 0);
+    pump_until(&m, 30);
+    CHECK(records[30].unlinked);
+    CHECK(records[30].cancelled);
+    CHECK(!records[30].done);
+    urb = urb_for(1, USBIP_DIR_OUT, 3);
+    CHECK(usbip_mirror_submit(&m, &urb, (const uint8_t *)"end", 3, 31) == 0);
+    urb = urb_for(2, USBIP_DIR_IN, 3);
+    CHECK(usbip_mirror_submit(&m, &urb, NULL, 0, 32) == 0);
+    pump_until(&m, 31);
+    pump_until(&m, 32);
+    CHECK(memcmp(records[32].data, "end", 3) == 0);
+    CHECK(!records[30].done);
+
+    /* Nothing pending under a tag: nothing to send. */
+    CHECK(usbip_mirror_unlink(&m, 99) == 0);
 
     close(fd);
     if (failures != 0) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    printf("mirror: control, bulk, stall and unlink ok\n");
+    printf("mirror: control, bulk, pending read, stall and unlink ok\n");
     return 0;
 }

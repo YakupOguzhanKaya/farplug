@@ -111,90 +111,203 @@ int usbip_client_import(usbip_client_t *c, const char *busid, usbip_remote_t *ou
     return 0;
 }
 
-int usbip_client_transfer_ex(usbip_client_t *c, const usbip_submit_t *urb, uint8_t *data,
-                             size_t cap, size_t *actual, int32_t *status,
-                             usbip_iso_desc_t *descs, size_t max_descs, size_t *n_descs) {
+static usbip_client_pending_t *find_pending(usbip_client_t *c, uint32_t seqnum) {
+    for (size_t i = 0; i < USBIP_CLIENT_MAX_PENDING; i++) {
+        if (c->pending[i].used && c->pending[i].seqnum == seqnum) {
+            return &c->pending[i];
+        }
+    }
+    return NULL;
+}
+
+int usbip_client_submit(usbip_client_t *c, const usbip_submit_t *urb, const uint8_t *data,
+                        uint32_t tag, uint32_t *seqnum) {
     uint8_t header[USBIP_CMD_HEADER_LEN];
+    bool in = urb->direction == USBIP_DIR_IN;
+
+    usbip_io_lock(&c->io);
+    usbip_client_pending_t *p = NULL;
+    for (size_t i = 0; i < USBIP_CLIENT_MAX_PENDING && p == NULL; i++) {
+        if (!c->pending[i].used) {
+            p = &c->pending[i];
+        }
+    }
+    if (p == NULL) {
+        usbip_io_unlock(&c->io);
+        return -1;
+    }
 
     /* The caller builds most of the URB; the ids belong to this connection. */
     usbip_submit_t s = *urb;
     s.devid = c->devid;
     s.seqnum = ++c->seq;
-    bool in = s.direction == USBIP_DIR_IN;
+    if (in) {
+        s.flags |= USBIP_URB_DIR_IN;
+    }
+    *p = (usbip_client_pending_t){.seqnum = s.seqnum, .tag = tag, .in = in, .used = true};
 
-    if (!in && s.length > cap) {
-        *status = -22; /* EINVAL: the caller's buffer is too small */
+    usbip_encode_submit(header, &s);
+    int rc = c->io.write_full(c->io.ctx, header, sizeof(header));
+    if (rc == 0 && !in && s.length > 0) {
+        rc = c->io.write_full(c->io.ctx, data, s.length);
+    }
+    if (rc != 0) {
+        p->used = false;
+    }
+    usbip_io_unlock(&c->io);
+    if (rc == 0 && seqnum != NULL) {
+        *seqnum = s.seqnum;
+    }
+    return rc == 0 ? 0 : -1;
+}
+
+int usbip_client_send_unlink(usbip_client_t *c, uint32_t victim, uint32_t tag,
+                             uint32_t *seqnum) {
+    uint8_t header[USBIP_CMD_HEADER_LEN];
+    memset(header, 0, sizeof(header));
+    usbip_io_lock(&c->io);
+    uint32_t s = ++c->seq;
+    /* Recorded before it goes out: the reader may see the reply at once. */
+    for (size_t i = 0; i < sizeof(c->unlinks) / sizeof(c->unlinks[0]); i++) {
+        if (!c->unlinks[i].used) {
+            c->unlinks[i] = (usbip_client_pending_t){.seqnum = s, .tag = tag, .used = true};
+            break;
+        }
+    }
+    usbip_put_u32(header, CMD_UNLINK);
+    usbip_put_u32(header + 4, s);
+    usbip_put_u32(header + 8, c->devid);
+    usbip_put_u32(header + 20, victim);
+    int rc = c->io.write_full(c->io.ctx, header, sizeof(header));
+    usbip_io_unlock(&c->io);
+    if (rc == 0 && seqnum != NULL) {
+        *seqnum = s;
+    }
+    return rc == 0 ? 0 : -1;
+}
+
+int usbip_client_read_header(usbip_client_t *c, usbip_client_reply_t *r) {
+    uint8_t header[USBIP_CMD_HEADER_LEN];
+    if (c->io.read_full(c->io.ctx, header, sizeof(header)) != 0) {
+        return -1;
+    }
+    memset(r, 0, sizeof(*r));
+    r->command = usbip_get_u32(header);
+    r->seqnum = usbip_get_u32(header + 4);
+    r->status = (int32_t)usbip_get_u32(header + 20);
+    if (r->command == RET_UNLINK) {
+        usbip_io_lock(&c->io);
+        for (size_t i = 0; i < sizeof(c->unlinks) / sizeof(c->unlinks[0]); i++) {
+            if (c->unlinks[i].used && c->unlinks[i].seqnum == r->seqnum) {
+                r->tag = c->unlinks[i].tag;
+                c->unlinks[i].used = false;
+            }
+        }
+        usbip_io_unlock(&c->io);
+        return 0;
+    }
+    if (r->command != RET_SUBMIT) {
+        return -1;
+    }
+
+    usbip_ret_t ret;
+    usbip_decode_ret_submit(header, &ret);
+    if (ret.actual > USBIP_MAX_TRANSFER) {
+        return -1; /* a corrupt length; the stream cannot be trusted */
+    }
+    r->actual = ret.actual;
+    if (ret.number_of_packets != 0 && ret.number_of_packets != USBIP_NOP_NON_ISO) {
+        r->packets = ret.number_of_packets;
+    }
+
+    usbip_io_lock(&c->io);
+    usbip_client_pending_t *p = find_pending(c, r->seqnum);
+    if (p != NULL) {
+        r->tag = p->tag;
+        r->in = p->in;
+        p->used = false;
+    }
+    usbip_io_unlock(&c->io);
+    /* Whether a payload follows depends on the direction we remember; for a
+     * seqnum we never sent there is no telling, and no way to stay aligned. */
+    return p != NULL ? 0 : -1;
+}
+
+int usbip_client_read_payload(usbip_client_t *c, usbip_client_reply_t *r, uint8_t *data,
+                              size_t cap, usbip_iso_desc_t *descs, size_t max_descs) {
+    if (r->command != RET_SUBMIT) {
+        return 0;
+    }
+    if (r->in && r->actual > 0) {
+        size_t keep = data != NULL && r->actual > cap ? cap : r->actual;
+        if (data == NULL) {
+            keep = 0;
+        }
+        if (keep > 0 && c->io.read_full(c->io.ctx, data, keep) != 0) {
+            return -1;
+        }
+        uint8_t sink[64];
+        for (size_t left = r->actual - keep; left > 0;) {
+            size_t n = left < sizeof(sink) ? left : sizeof(sink);
+            if (c->io.read_full(c->io.ctx, sink, n) != 0) {
+                return -1;
+            }
+            left -= n;
+        }
+        if (data != NULL) {
+            r->actual = keep;
+        }
+    }
+    /* An isochronous reply is followed by one descriptor per packet. More than
+     * the caller can hold still have to be read, or the next reply would be
+     * read out of alignment. */
+    for (size_t i = 0; i < r->packets; i++) {
+        uint8_t raw[USBIP_ISO_DESC_LEN];
+        if (c->io.read_full(c->io.ctx, raw, sizeof(raw)) != 0) {
+            return -1;
+        }
+        if (descs != NULL && i < max_descs) {
+            usbip_decode_iso_desc(raw, &descs[i]);
+        }
+    }
+    return 0;
+}
+
+int usbip_client_transfer_ex(usbip_client_t *c, const usbip_submit_t *urb, uint8_t *data,
+                             size_t cap, size_t *actual, int32_t *status,
+                             usbip_iso_desc_t *descs, size_t max_descs, size_t *n_descs) {
+    bool in = urb->direction == USBIP_DIR_IN;
+    if (n_descs != NULL) {
+        *n_descs = 0;
+    }
+    if (!in && urb->length > cap) {
+        *status = -USBIP_EINVAL; /* the caller's buffer is too small */
         *actual = 0;
         return 0;
     }
 
-    usbip_encode_submit(header, &s);
-    if (c->io.write_full(c->io.ctx, header, sizeof(header)) != 0) {
+    uint32_t seqnum;
+    if (usbip_client_submit(c, urb, data, 0, &seqnum) != 0) {
         return -1;
     }
-    if (!in && s.length > 0 && c->io.write_full(c->io.ctx, data, s.length) != 0) {
-        return -1;
-    }
-
     for (;;) {
-        if (c->io.read_full(c->io.ctx, header, sizeof(header)) != 0) {
+        usbip_client_reply_t r;
+        if (usbip_client_read_header(c, &r) != 0) {
             return -1;
         }
-        uint32_t command = usbip_get_u32(header);
-        if (command == RET_UNLINK) {
-            /* A late cancel for some earlier URB; not this transfer's reply. */
-            continue;
-        }
-        if (command != RET_SUBMIT) {
+        bool mine = r.command == RET_SUBMIT && r.seqnum == seqnum;
+        if (usbip_client_read_payload(c, &r, mine && in ? data : NULL, cap,
+                                      mine ? descs : NULL, max_descs) != 0) {
             return -1;
         }
-
-        usbip_ret_t r;
-        usbip_decode_ret_submit(header, &r);
-        if (r.seqnum != s.seqnum) {
-            continue;
+        if (!mine) {
+            continue; /* a late reply to something else, or an unlink */
         }
-
         *status = r.status;
-        size_t moved = r.actual;
-        if (moved > s.length) {
-            moved = s.length;
-        }
-        if (in && moved > 0) {
-            if (moved > cap) {
-                /* Cannot happen with a well-behaved server, but a corrupt
-                 * length must not overrun the caller's buffer. */
-                return -1;
-            }
-            if (c->io.read_full(c->io.ctx, data, moved) != 0) {
-                return -1;
-            }
-        }
-
-        /* An isochronous URB is followed by one descriptor per packet. A device
-         * with more packets than the caller can hold still has to be drained,
-         * or the next reply would be read out of alignment. */
-        size_t packets = 0;
-        if (r.number_of_packets != 0 && r.number_of_packets != USBIP_NOP_NON_ISO) {
-            packets = r.number_of_packets;
-        }
+        *actual = r.actual > urb->length ? urb->length : r.actual;
         if (n_descs != NULL) {
-            *n_descs = 0;
+            *n_descs = r.packets < max_descs ? r.packets : max_descs;
         }
-        for (size_t i = 0; i < packets; i++) {
-            uint8_t raw[USBIP_ISO_DESC_LEN];
-            if (c->io.read_full(c->io.ctx, raw, sizeof(raw)) != 0) {
-                return -1;
-            }
-            if (descs != NULL && i < max_descs) {
-                usbip_decode_iso_desc(raw, &descs[i]);
-            }
-        }
-        if (n_descs != NULL) {
-            *n_descs = packets < max_descs ? packets : max_descs;
-        }
-
-        *actual = moved;
         return 0;
     }
 }
@@ -205,40 +318,19 @@ int usbip_client_transfer(usbip_client_t *c, const usbip_submit_t *urb, uint8_t 
 }
 
 int usbip_client_unlink(usbip_client_t *c, uint32_t victim) {
-    uint8_t header[USBIP_CMD_HEADER_LEN];
-    memset(header, 0, sizeof(header));
-    usbip_put_u32(header, CMD_UNLINK);
-    usbip_put_u32(header + 4, ++c->seq);
-    usbip_put_u32(header + 8, c->devid);
-    usbip_put_u32(header + 20, victim);
-    if (c->io.write_full(c->io.ctx, header, sizeof(header)) != 0) {
+    uint32_t seqnum;
+    if (usbip_client_send_unlink(c, victim, 0, &seqnum) != 0) {
         return -1;
     }
-
-    /* The server may still deliver the victim's own reply before the unlink's:
-     * read until the RET_UNLINK arrives. */
+    /* The victim's own reply may still arrive before the unlink's. */
     for (;;) {
-        if (c->io.read_full(c->io.ctx, header, sizeof(header)) != 0) {
+        usbip_client_reply_t r;
+        if (usbip_client_read_header(c, &r) != 0 ||
+            usbip_client_read_payload(c, &r, NULL, 0, NULL, 0) != 0) {
             return -1;
         }
-        uint32_t command = usbip_get_u32(header);
-        if (command == RET_UNLINK) {
+        if (r.command == RET_UNLINK && r.seqnum == seqnum) {
             return 0;
-        }
-        if (command != RET_SUBMIT) {
-            return -1;
-        }
-        /* Drop the payload of whichever transfer completed first. */
-        usbip_ret_t r;
-        usbip_decode_ret_submit(header, &r);
-        uint8_t sink[64];
-        size_t left = r.actual;
-        while (left > 0) {
-            size_t n = left < sizeof(sink) ? left : sizeof(sink);
-            if (c->io.read_full(c->io.ctx, sink, n) != 0) {
-                return -1;
-            }
-            left -= n;
         }
     }
 }

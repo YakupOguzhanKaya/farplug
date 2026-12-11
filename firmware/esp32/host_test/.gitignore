@@ -1,3 +1,8 @@
+# Everything `make` builds.
 mock_device
 test_proto
 test_client
+test_dongle
+test_mirror
+test_iso
+*.dSYM/

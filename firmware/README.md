@@ -37,8 +37,9 @@ is empty and the client retries.
 ```sh
 cd esp32/host_test
 make check        # wire-format checks
-make e2e          # server session: import, GET_DESCRIPTOR, bulk round-trip
+make e2e          # server session: descriptors, bulk, pending reads, unlink, busy, unplug
 make e2e-dongle   # client side, the module the Mac dongle will use
+make e2e-mirror   # the dongle's pump: a read waiting while a write goes through
 make e2e-absent   # unplugged board: empty device list, refused import
 make e2e-asan     # all of the above under ASan and UBSan
 make              # then: ./mock_device & usbip list -r 127.0.0.1
@@ -116,9 +117,17 @@ devices, imports the one it was told to, reads the device, configuration and
 string descriptors, rewrites the endpoints it will serve, and installs them
 into TinyUSB so the host enumerates the remote device.
 
-Class control requests are forwarded too, in both directions, so an MSC's
-GET_MAX_LUN or a printer's soft reset reach the real device and its answer
-comes back. A stall from the device becomes a stall to the host.
+Class and vendor control requests are forwarded too, in both directions, so
+an MSC's GET_MAX_LUN, a printer's soft reset or a serial adapter's baud rate
+reach the real device and its answer comes back.
+
+Data moves without waiting on itself: each IN endpoint keeps one read open
+at the device, writes go out while it waits, and replies are taken by a reader
+task in whatever order they come. Reads ask for 512 bytes and writes are
+gathered up to 512, because a USB 2.0 device behind a Linux server would take
+a 64-byte packet as the end of a transfer. A stall from the device stalls the
+host's endpoint, and the host's CLEAR_FEATURE clears it on the device too. If
+the server goes away, the gadget detaches and the dongle reconnects.
 
 Class requests aside, the protocol handles isochronous replies: a transfer's
 per-packet descriptors are read after the payload so the connection stays
@@ -150,5 +159,8 @@ There is no authentication on that port, exactly like USB/IP: trusted LAN only.
 - Full speed only: the S3 has no high-speed USB PHY. Expect roughly 400 KB/s.
 - 2.4 GHz Wi-Fi only.
 - No authentication, like farplug itself: port 3240 belongs on a trusted LAN.
-- UNLINK is acknowledged but does not abort an in-flight transfer, because
-  transfers are executed synchronously inside the session.
+- Up to seven transfers run at once on the server: six of 4 KB and one large
+  one for disk and print blocks. Transfers beyond that wait for a free slot.
+- `usb_host` cannot reset a data toggle, so after SET_CONFIGURATION,
+  SET_INTERFACE or CLEAR_FEATURE(ENDPOINT_HALT) the server releases and
+  claims the affected interface again, which starts its pipes afresh.

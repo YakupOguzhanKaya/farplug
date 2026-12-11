@@ -9,7 +9,7 @@
 
 CC ?= cc
 CFLAGS ?= -O2 -g
-CFLAGS += -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter
+CFLAGS += -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -pthread
 CPPFLAGS += -I../../components/usbip
 
 PROTO := ../../components/usbip/usbip_proto.c ../../components/usbip/session.c ../../components/usbip/client.c ../../components/usbip/descriptors.c ../../components/usbip/mirror.c

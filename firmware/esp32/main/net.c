@@ -1,6 +1,7 @@
 #include "net.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 
@@ -11,6 +12,7 @@
 #include "mdns.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lwip/netdb.h"
 #include "lwip/sockets.h"
@@ -119,24 +121,54 @@ static int sock_write_full(void *ctx, const void *buf, size_t len) {
     return 0;
 }
 
+typedef struct {
+    int fd; /* first: the read and write hooks take the context as an int */
+    SemaphoreHandle_t write_lock;
+} conn_t;
+
+static void conn_lock(void *ctx) {
+    xSemaphoreTake(((conn_t *)ctx)->write_lock, portMAX_DELAY);
+}
+
+static void conn_unlock(void *ctx) {
+    xSemaphoreGive(((conn_t *)ctx)->write_lock);
+}
+
+/* Unblocks the session's read when the device is unplugged. */
+static void conn_shutdown(void *ctx) {
+    shutdown(((conn_t *)ctx)->fd, SHUT_RDWR);
+}
+
 static void session_task(void *arg) {
-    int fd = (int)(intptr_t)arg;
+    conn_t conn = {.fd = (int)(intptr_t)arg, .write_lock = xSemaphoreCreateMutex()};
 
     int one = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    setsockopt(conn.fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 
-    usbip_session_t session = {
-        .io = {.read_full = sock_read_full, .write_full = sock_write_full, .ctx = &fd},
-        .backend = usbdev_backend(),
-        .backend_ctx = NULL,
-        .busid = "usb",
-        .scratch = usbdev_scratch(),
-        .max_transfer = usbdev_scratch_size(),
-    };
-    usbip_serve(&session);
+    usbip_session_t *session = calloc(1, sizeof(*session));
+    if (session != NULL && conn.write_lock != NULL) {
+        *session = (usbip_session_t){
+            .io = {.read_full = sock_read_full,
+                   .write_full = sock_write_full,
+                   .lock = conn_lock,
+                   .unlock = conn_unlock,
+                   .shutdown = conn_shutdown,
+                   .ctx = &conn},
+            .backend = usbdev_backend(),
+            .backend_ctx = NULL,
+            .busid = "usb",
+            .scratch = usbdev_scratch(),
+            .max_transfer = usbdev_scratch_size(),
+        };
+        usbip_serve(session);
+    }
 
-    shutdown(fd, SHUT_RDWR);
-    close(fd);
+    shutdown(conn.fd, SHUT_RDWR);
+    close(conn.fd);
+    free(session);
+    if (conn.write_lock != NULL) {
+        vSemaphoreDelete(conn.write_lock);
+    }
     vTaskDelete(NULL);
 }
 
@@ -172,9 +204,8 @@ void net_start(int port) {
             continue;
         }
         ESP_LOGI(TAG, "client connected");
-        /* One device, one client: the session task owns the port until it
-         * disconnects, and a second client is simply refused by the USB/IP
-         * import while the first one is attached. */
+        /* One task per connection: a client may list devices while another
+         * is attached, and the backend refuses a second import. */
         xTaskCreate(session_task, "usbip", 8192, (void *)(intptr_t)fd, 5, NULL);
     }
 }

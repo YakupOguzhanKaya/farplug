@@ -58,6 +58,22 @@
 #define USBIP_STATUS_NO_DEVICE 4u
 #define USBIP_STATUS_ERROR 5u
 
+/* URB statuses travel as Linux errno values. newlib (ESP-IDF) and macOS number
+ * several of them differently, so the platform's <errno.h> is never used on
+ * the wire. */
+#define USBIP_ENOENT 2
+#define USBIP_EIO 5
+#define USBIP_ENOMEM 12
+#define USBIP_ENODEV 19
+#define USBIP_EINVAL 22
+#define USBIP_EPIPE 32
+#define USBIP_EPROTO 71
+#define USBIP_EOVERFLOW 75
+#define USBIP_EOPNOTSUPP 95
+#define USBIP_ECONNRESET 104
+#define USBIP_ESHUTDOWN 108
+#define USBIP_ETIMEDOUT 110
+
 /* usbip speed encoding. */
 #define USBIP_SPEED_UNKNOWN 0u
 #define USBIP_SPEED_LOW 1u

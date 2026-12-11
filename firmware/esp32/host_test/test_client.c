@@ -50,10 +50,14 @@ static int write_full(int fd, const void *buf, size_t len) {
 
 static uint32_t seq;
 
-/* Sends a CMD_SUBMIT and returns the reply. `data` is the OUT payload on the
- * way out and the IN payload on the way back. */
-static size_t submit(int fd, uint32_t ep, uint32_t direction, const uint8_t setup[8],
-                     uint8_t *data, size_t len, int32_t *status) {
+/* Which seqnums are reads: a RET_SUBMIT does not say, the client remembers. */
+static uint32_t in_seqs[64];
+static size_t in_count;
+static size_t last_actual;
+
+/* Sends a CMD_SUBMIT without waiting for its reply; returns its seqnum. */
+static uint32_t send_submit(int fd, uint32_t ep, uint32_t direction, const uint8_t setup[8],
+                            const uint8_t *data, size_t len) {
     uint8_t hdr[USBIP_CMD_HEADER_LEN] = {0};
     uint32_t s = ++seq;
     usbip_put_u32(hdr, CMD_SUBMIT);
@@ -72,19 +76,95 @@ static size_t submit(int fd, uint32_t ep, uint32_t direction, const uint8_t setu
     if (direction == USBIP_DIR_OUT && len > 0) {
         write_full(fd, data, len);
     }
-
-    read_full(fd, hdr, sizeof(hdr));
-    CHECK(usbip_get_u32(hdr) == RET_SUBMIT);
-    CHECK(usbip_get_u32(hdr + 4) == s);
-    *status = (int32_t)usbip_get_u32(hdr + 20);
-    size_t actual = usbip_get_u32(hdr + 24);
-    if (direction == USBIP_DIR_IN && actual > 0) {
-        if (actual > len) {
-            return (size_t)-1;
-        }
-        read_full(fd, data, actual);
+    if (direction == USBIP_DIR_IN) {
+        in_seqs[in_count++ % 64] = s;
     }
-    return actual;
+    return s;
+}
+
+static uint32_t send_unlink(int fd, uint32_t victim) {
+    uint8_t hdr[USBIP_CMD_HEADER_LEN] = {0};
+    uint32_t s = ++seq;
+    usbip_put_u32(hdr, CMD_UNLINK);
+    usbip_put_u32(hdr + 4, s);
+    usbip_put_u32(hdr + 8, 0x00010002);
+    usbip_put_u32(hdr + 20, victim);
+    write_full(fd, hdr, sizeof(hdr));
+    return s;
+}
+
+
+static bool is_in(uint32_t s) {
+    for (size_t i = 0; i < in_count; i++) {
+        if (in_seqs[i] == s) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Reads one data-phase reply; returns its command, or 0 on a closed socket. */
+static uint32_t read_reply(int fd, uint32_t *seqnum, int32_t *status, uint8_t *data,
+                           size_t cap) {
+    uint8_t hdr[USBIP_CMD_HEADER_LEN];
+    if (read_full(fd, hdr, sizeof(hdr)) != 0) {
+        return 0;
+    }
+    *seqnum = usbip_get_u32(hdr + 4);
+    *status = (int32_t)usbip_get_u32(hdr + 20);
+    last_actual = 0;
+    if (usbip_get_u32(hdr) == RET_SUBMIT) {
+        last_actual = usbip_get_u32(hdr + 24);
+        if (is_in(*seqnum) && last_actual > 0) {
+            CHECK(last_actual <= cap);
+            if (last_actual > cap) {
+                return 0;
+            }
+            read_full(fd, data, last_actual);
+        }
+    }
+    return usbip_get_u32(hdr);
+}
+
+static int dial(int port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)port);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        perror("connect");
+        exit(1);
+    }
+    return fd;
+}
+
+/* Imports "usb" on a fresh connection; returns the reply status. */
+static uint32_t import(int fd) {
+    uint8_t req[USBIP_OP_HEADER_LEN + USBIP_BUSID_LEN] = {0};
+    usbip_put_op_header(req, OP_REQ_IMPORT, 0);
+    memcpy(req + USBIP_OP_HEADER_LEN, "usb", 3);
+    write_full(fd, req, sizeof(req));
+    uint8_t reply[USBIP_OP_HEADER_LEN + USBIP_DEVICE_LEN];
+    if (read_full(fd, reply, USBIP_OP_HEADER_LEN) != 0) {
+        return 0xffffffffu;
+    }
+    uint32_t st = usbip_op_status(reply);
+    if (st == USBIP_STATUS_OK) {
+        read_full(fd, reply + USBIP_OP_HEADER_LEN, USBIP_DEVICE_LEN);
+    }
+    return st;
+}
+
+/* Sends a CMD_SUBMIT and returns the reply. `data` is the OUT payload on the
+ * way out and the IN payload on the way back. */
+static size_t submit(int fd, uint32_t ep, uint32_t direction, const uint8_t setup[8],
+                     uint8_t *data, size_t len, int32_t *status) {
+    uint32_t s = send_submit(fd, ep, direction, setup, data, len);
+    uint32_t got;
+    CHECK(read_reply(fd, &got, status, data, len) == RET_SUBMIT);
+    CHECK(got == s);
+    return last_actual;
 }
 
 int main(int argc, char **argv) {
@@ -207,21 +287,89 @@ int main(int argc, char **argv) {
     CHECK(status == -32);
     CHECK(n == 0);
 
-    /* Unlink of a seqnum that already finished is acknowledged. */
-    uint8_t un[USBIP_CMD_HEADER_LEN] = {0};
-    usbip_put_u32(un, CMD_UNLINK);
-    usbip_put_u32(un + 4, ++seq);
-    usbip_put_u32(un + 20, 1);
-    write_full(fd, un, sizeof(un));
-    read_full(fd, un, sizeof(un));
-    CHECK(usbip_get_u32(un) == RET_UNLINK);
-    CHECK(usbip_get_u32(un + 4) == 1);
+    /* Unlink of a seqnum that already finished is acknowledged with 0, under
+     * the unlink's own seqnum: that is what the client matches. */
+    uint32_t unlink_seq = send_unlink(fd, 1);
+    uint32_t rs;
+    int32_t rst;
+    CHECK(read_reply(fd, &rs, &rst, NULL, 0) == RET_UNLINK);
+    CHECK(rs == unlink_seq);
+    CHECK(rst == 0);
 
+    /* A read waits on an idle endpoint without holding anything else up: the
+     * write behind it goes through, and its data then completes the read. */
+    uint32_t read_seq = send_submit(fd, 2, USBIP_DIR_IN, NULL, NULL, 4);
+    memcpy(payload, "ping", 4);
+    uint32_t write_seq = send_submit(fd, 1, USBIP_DIR_OUT, NULL, payload, 4);
+    bool got_read = false, got_write = false;
+    for (int i = 0; i < 2; i++) {
+        uint8_t in[16] = {0};
+        size_t actual = 0;
+        CHECK(read_reply(fd, &rs, &rst, in, sizeof(in)) == RET_SUBMIT);
+        actual = last_actual;
+        CHECK(rst == 0);
+        if (rs == read_seq) {
+            got_read = actual == 4 && memcmp(in, "ping", 4) == 0;
+        } else if (rs == write_seq) {
+            got_write = actual == 4;
+        }
+    }
+    CHECK(got_read);
+    CHECK(got_write);
+
+    /* Unlinking a read that is still waiting cancels it: ECONNRESET under the
+     * unlink's seqnum, and no reply for the read, ever. */
+    uint32_t victim = send_submit(fd, 2, USBIP_DIR_IN, NULL, NULL, 8);
+    unlink_seq = send_unlink(fd, victim);
+    CHECK(read_reply(fd, &rs, &rst, NULL, 0) == RET_UNLINK);
+    CHECK(rs == unlink_seq);
+    CHECK(rst == -104);
+    memcpy(payload, "after", 5);
+    write_seq = send_submit(fd, 1, USBIP_DIR_OUT, NULL, payload, 5);
+    read_seq = send_submit(fd, 2, USBIP_DIR_IN, NULL, NULL, 5);
+    for (int i = 0; i < 2; i++) {
+        uint8_t in[16] = {0};
+        CHECK(read_reply(fd, &rs, &rst, in, sizeof(in)) == RET_SUBMIT);
+        CHECK(rs == write_seq || rs == read_seq);
+        if (rs == read_seq) {
+            CHECK(last_actual == 5 && memcmp(in, "after", 5) == 0);
+        }
+    }
+
+    /* One device, one client: a second import is refused while this one
+     * holds it. */
+    int other = dial(port);
+    CHECK(import(other) == USBIP_STATUS_DEVICE_BUSY);
+    close(other);
+
+    /* Unplugging the device ends the session: the connection closes, and the
+     * device can be imported again afterwards. */
+    uint8_t unplug[8] = {0x40, 0xee, 0, 0, 0, 0, 0, 0};
+    send_submit(fd, 0, USBIP_DIR_OUT, unplug, NULL, 0);
+    CHECK(read_full(fd, payload, 1) != 0);
     close(fd);
+    fd = -1;
+    for (int attempt = 0; attempt < 50; attempt++) {
+        other = dial(port);
+        uint32_t st = import(other);
+        close(other);
+        if (st == USBIP_STATUS_OK) {
+            break;
+        }
+        CHECK(st == USBIP_STATUS_DEVICE_BUSY);
+        usleep(20000);
+        if (attempt == 49) {
+            CHECK(!"device never released after the unplug");
+        }
+    }
+
+    if (fd >= 0) {
+        close(fd);
+    }
     if (failures != 0) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    printf("import, descriptors and bulk round-trip ok\n");
+    printf("import, descriptors, bulk, pending reads, unlink, busy and unplug ok\n");
     return 0;
 }

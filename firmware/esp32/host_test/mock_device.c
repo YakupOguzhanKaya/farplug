@@ -6,10 +6,16 @@
  * back on IN. Enough for `usbip list`, `usbip attach`, `lsusb`, and a bulk
  * round-trip through /dev/ttyUSB* or a raw endpoint test.
  *
+ * It behaves like hardware where that matters to the protocol: a read on the
+ * IN endpoint waits until there is data, completions arrive from another
+ * thread, and a second client is refused while one is attached. A vendor
+ * request (0x40, 0xee) unplugs the device under the session.
+ *
  * usage: mock_device [port] [busid]
  */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <pthread.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <signal.h>
@@ -49,8 +55,6 @@ static const uint8_t config_desc[] = {
     7, 0x05, 0x82, 0x02, 64, 0, 0,
 };
 
-static uint8_t echo_buf[USBIP_MAX_TRANSFER];
-static size_t echo_len;
 static bool g_absent;
 
 static int io_read_full(void *ctx, void *buf, size_t len) {
@@ -169,103 +173,263 @@ static void get_descriptor(const uint8_t setup[8], uint8_t *data, size_t cap,
     *actual = len;
 }
 
-static int fake_transfer(void *ctx, const usbip_submit_t *urb, uint8_t *data, size_t cap,
-                         size_t *actual, int32_t *status) {
-    (void)ctx;
+/* --- the fake device ----------------------------------------------------- */
+
+#define MAX_PENDING 16
+
+typedef struct {
+    uint32_t seqnum;
+    size_t length;
+} pending_in_t;
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_wake = PTHREAD_COND_INITIALIZER;
+static usbip_session_t *g_owner;
+static uint8_t g_echo[USBIP_MAX_TRANSFER];
+static size_t g_echo_len;
+static pending_in_t g_pending[MAX_PENDING];
+static size_t g_pending_count;
+static bool g_unplug;
+
+/* Answers a control request; returns the status, fills data and *actual. */
+static int32_t fake_control(const usbip_submit_t *urb, uint8_t *data, size_t *actual) {
+    uint8_t bm = urb->setup[0];
+    uint8_t req = urb->setup[1];
+    uint16_t w_length = (uint16_t)(urb->setup[6] | (urb->setup[7] << 8));
+    bool in = (bm & USB_SETUP_DEVICE_TO_HOST) != 0;
     *actual = 0;
-    *status = 0;
+
+    /* A class request a real device would answer: MSC's GET_MAX_LUN. Class
+     * and vendor requests are otherwise stalled, which is what most of them
+     * get from a device that does not know them either. */
+    if (req == 0xfe && (bm & 0x60) == 0x20) {
+        if (in && w_length > 0) {
+            data[0] = 0;
+            *actual = 1;
+        }
+        return 0;
+    }
+    if ((bm & 0x60) != 0) {
+        return -32;
+    }
+    switch (req) {
+    case 6: /* GET_DESCRIPTOR */
+        if (!in) {
+            return -32;
+        }
+        get_descriptor(urb->setup, data, urb->length, actual);
+        if (*actual == 0) {
+            return -32;
+        }
+        if (*actual > w_length) {
+            *actual = w_length;
+        }
+        return 0;
+    case 8: /* GET_CONFIGURATION */
+        if (in) {
+            data[0] = 1;
+            *actual = 1;
+        }
+        return 0;
+    case 9:  /* SET_CONFIGURATION */
+    case 11: /* SET_INTERFACE */
+    case 1:  /* CLEAR_FEATURE */
+    case 3:  /* SET_FEATURE */
+        return 0;
+    case 0: /* GET_STATUS */
+        if (in) {
+            data[0] = 0;
+            data[1] = 0;
+            *actual = 2;
+        }
+        return 0;
+    case 10: /* GET_INTERFACE */
+        if (in) {
+            data[0] = 0;
+            *actual = 1;
+        }
+        return 0;
+    default:
+        return -32;
+    }
+}
+
+/* Hands queued data to waiting reads, oldest first. Runs on its own thread so
+ * completions reach the session from outside the reader, as they do from the
+ * USB task on the board. */
+static void *device_thread(void *arg) {
+    (void)arg;
+    static uint8_t out[USBIP_MAX_TRANSFER];
+    pthread_mutex_lock(&g_lock);
+    for (;;) {
+        pthread_cond_wait(&g_wake, &g_lock);
+        if (g_unplug) {
+            g_unplug = false;
+            if (g_owner != NULL) {
+                usbip_session_abort(g_owner);
+            }
+            continue;
+        }
+        while (g_owner != NULL && g_pending_count > 0 && g_echo_len > 0) {
+            pending_in_t p = g_pending[0];
+            memmove(g_pending, g_pending + 1, (g_pending_count - 1) * sizeof(g_pending[0]));
+            g_pending_count--;
+            size_t n = p.length < g_echo_len ? p.length : g_echo_len;
+            memcpy(out, g_echo, n);
+            g_echo_len -= n;
+            memmove(g_echo, g_echo + n, g_echo_len);
+            usbip_session_complete(g_owner, p.seqnum, 0, out, n);
+        }
+    }
+    return NULL;
+}
+
+static bool fake_claim(void *ctx, usbip_session_t *s) {
+    (void)ctx;
+    pthread_mutex_lock(&g_lock);
+    bool ok = g_owner == NULL;
+    if (ok) {
+        g_owner = s;
+        g_echo_len = 0;
+        g_pending_count = 0;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return ok;
+}
+
+static void fake_release(void *ctx, usbip_session_t *s) {
+    (void)ctx;
+    pthread_mutex_lock(&g_lock);
+    if (g_owner == s) {
+        g_owner = NULL;
+        g_pending_count = 0;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+static int32_t fake_submit(void *ctx, usbip_session_t *s, const usbip_submit_t *urb,
+                           const uint8_t *data) {
+    (void)ctx;
+    static uint8_t reply[USBIP_MAX_TRANSFER];
 
     if (urb->ep == 0) {
-        uint8_t bm = urb->setup[0];
-        uint8_t req = urb->setup[1];
-        uint16_t w_length = (uint16_t)(urb->setup[6] | (urb->setup[7] << 8));
-        bool in = (bm & USB_SETUP_DEVICE_TO_HOST) != 0;
-
-        /* A class request a real device would answer: MSC's GET_MAX_LUN.
-         * Class and vendor requests are otherwise stalled, which is what most
-         * of them get from a device that does not know them either. */
-        if (req == 0xfe && (bm & 0x60) == 0x20) {
-            if (in && w_length > 0) {
-                data[0] = 0;
-                *actual = 1;
-            }
-            return 0;
+        if (urb->setup[0] == 0x40 && urb->setup[1] == 0xee) {
+            pthread_mutex_lock(&g_lock);
+            g_unplug = true;
+            pthread_cond_signal(&g_wake);
+            pthread_mutex_unlock(&g_lock);
+            return 0; /* never answered: the device is gone */
         }
-        if ((bm & 0x60) != 0) {
-            *status = -32;
-            return 0;
-        }
-        switch (req) {
-        case 6: /* GET_DESCRIPTOR */
-            if (!in) {
-                *status = -32;
-                break;
-            }
-            get_descriptor(urb->setup, data, cap, actual);
-            if (*actual == 0) {
-                *status = -32;
-            } else if (*actual > w_length) {
-                *actual = w_length;
-            }
-            break;
-        case 8: /* GET_CONFIGURATION */
-            if (in) {
-                data[0] = 1;
-                *actual = 1;
-            }
-            break;
-        case 9: /* SET_CONFIGURATION */
-        case 11: /* SET_INTERFACE */
-        case 1:  /* CLEAR_FEATURE */
-        case 3:  /* SET_FEATURE */
-            break;
-        case 0: /* GET_STATUS */
-            if (in) {
-                data[0] = 0;
-                data[1] = 0;
-                *actual = 2;
-            }
-            break;
-        case 10: /* GET_INTERFACE */
-            if (in) {
-                data[0] = 0;
-                *actual = 1;
-            }
-            break;
-        default:
-            *status = -32;
-            break;
-        }
+        size_t actual = 0;
+        int32_t status = fake_control(urb, reply, &actual);
+        usbip_session_complete(s, urb->seqnum, status, reply, actual);
         return 0;
     }
 
-    if (urb->direction == USBIP_DIR_OUT) {
-        if (urb->ep == 1) {
-            echo_len = urb->length < sizeof(echo_buf) ? urb->length : sizeof(echo_buf);
-            memcpy(echo_buf, data, echo_len);
-            *actual = urb->length;
+    pthread_mutex_lock(&g_lock);
+    int32_t status = 0;
+    if (urb->direction == USBIP_DIR_OUT && urb->ep == 1) {
+        size_t n = urb->length;
+        if (n > sizeof(g_echo) - g_echo_len) {
+            n = sizeof(g_echo) - g_echo_len;
+        }
+        memcpy(g_echo + g_echo_len, data, n);
+        g_echo_len += n;
+        pthread_cond_signal(&g_wake);
+    } else if (urb->direction == USBIP_DIR_IN && urb->ep == 2) {
+        if (g_pending_count == MAX_PENDING) {
+            status = -USBIP_ENOMEM;
         } else {
-            *status = -32;
+            g_pending[g_pending_count++] = (pending_in_t){urb->seqnum, urb->length};
+            pthread_cond_signal(&g_wake);
+            pthread_mutex_unlock(&g_lock);
+            return 0;
         }
-        return 0;
-    }
-
-    if (urb->ep == 2) {
-        size_t n = urb->length < echo_len ? urb->length : echo_len;
-        memcpy(data, echo_buf, n);
-        echo_len -= n;
-        memmove(echo_buf, echo_buf + n, echo_len);
-        *actual = n;
     } else {
-        *status = -32;
+        status = -32;
     }
+    pthread_mutex_unlock(&g_lock);
+
+    if (status != 0) {
+        return status;
+    }
+    usbip_session_complete(s, urb->seqnum, 0, NULL, urb->length);
     return 0;
+}
+
+static void fake_cancel(void *ctx, usbip_session_t *s, uint32_t seqnum) {
+    (void)ctx;
+    pthread_mutex_lock(&g_lock);
+    for (size_t i = 0; i < g_pending_count; i++) {
+        if (g_pending[i].seqnum == seqnum) {
+            memmove(&g_pending[i], &g_pending[i + 1],
+                    (g_pending_count - i - 1) * sizeof(g_pending[0]));
+            g_pending_count--;
+            if (g_owner == s) {
+                usbip_session_complete(s, seqnum, -USBIP_ECONNRESET, NULL, 0);
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
 }
 
 static const usbip_backend_t backend = {
     .describe = fake_describe,
-    .transfer = fake_transfer,
+    .claim = fake_claim,
+    .release = fake_release,
+    .submit = fake_submit,
+    .cancel = fake_cancel,
 };
+
+/* --- connections --------------------------------------------------------- */
+
+typedef struct {
+    int fd; /* first: io_read_full and io_write_full read it as an int */
+    pthread_mutex_t write_lock;
+    const char *busid;
+} conn_t;
+
+static void conn_lock(void *ctx) {
+    pthread_mutex_lock(&((conn_t *)ctx)->write_lock);
+}
+
+static void conn_unlock(void *ctx) {
+    pthread_mutex_unlock(&((conn_t *)ctx)->write_lock);
+}
+
+static void conn_shutdown(void *ctx) {
+    shutdown(((conn_t *)ctx)->fd, SHUT_RDWR);
+}
+
+static void *serve_thread(void *arg) {
+    conn_t *c = arg;
+    uint8_t *scratch = malloc(USBIP_MAX_TRANSFER);
+    usbip_session_t *session = calloc(1, sizeof(*session));
+    if (scratch != NULL && session != NULL) {
+        *session = (usbip_session_t){
+            .io = {.read_full = io_read_full,
+                   .write_full = io_write_full,
+                   .lock = conn_lock,
+                   .unlock = conn_unlock,
+                   .shutdown = conn_shutdown,
+                   .ctx = c},
+            .backend = &backend,
+            .backend_ctx = NULL,
+            .busid = c->busid,
+            .scratch = scratch,
+            .max_transfer = USBIP_MAX_TRANSFER,
+        };
+        usbip_serve(session);
+    }
+    close(c->fd);
+    pthread_mutex_destroy(&c->write_lock);
+    free(scratch);
+    free(session);
+    free(c);
+    fprintf(stderr, "mock_device: client gone\n");
+    return NULL;
+}
 
 int main(int argc, char **argv) {
     int port = argc > 1 ? atoi(argv[1]) : USBIP_DEFAULT_PORT;
@@ -296,10 +460,8 @@ int main(int argc, char **argv) {
     }
     fprintf(stderr, "mock_device: %s on 127.0.0.1:%d\n", busid, port);
 
-    uint8_t *scratch = malloc(USBIP_MAX_TRANSFER + USBIP_CMD_HEADER_LEN);
-    if (scratch == NULL) {
-        return 1;
-    }
+    pthread_t device;
+    pthread_create(&device, NULL, device_thread, NULL);
 
     for (;;) {
         int fd = accept(lfd, NULL, NULL);
@@ -313,17 +475,20 @@ int main(int argc, char **argv) {
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
         fprintf(stderr, "mock_device: client connected\n");
 
-        usbip_session_t session = {
-            .io = {.read_full = io_read_full, .write_full = io_write_full, .ctx = &fd},
-            .backend = &backend,
-            .backend_ctx = NULL,
-            .busid = busid,
-            .scratch = scratch,
-            .max_transfer = USBIP_MAX_TRANSFER,
-        };
-        usbip_serve(&session);
-
-        close(fd);
-        fprintf(stderr, "mock_device: client gone\n");
+        conn_t *c = calloc(1, sizeof(*c));
+        if (c == NULL) {
+            close(fd);
+            continue;
+        }
+        c->fd = fd;
+        c->busid = busid;
+        pthread_mutex_init(&c->write_lock, NULL);
+        pthread_t t;
+        if (pthread_create(&t, NULL, serve_thread, c) != 0) {
+            close(fd);
+            free(c);
+            continue;
+        }
+        pthread_detach(t);
     }
 }

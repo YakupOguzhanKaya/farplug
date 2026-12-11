@@ -222,31 +222,29 @@ pub fn spawn(
             crate::launch::ensure_agent(&paths);
             let req = match action.take() {
                 None => Request::Status,
+                // Every action but AddServer names a server from the agent's
+                // saved list, which the agent matches as saved. Rewriting one
+                // saved before ssh-config lookups existed would match nothing.
                 Some(Action::Attach { server, id }) => Request::Attach {
-                    server: canonical(server),
+                    server,
                     devices: vec![id],
                 },
                 Some(Action::Detach { server, id }) => Request::Detach {
-                    server: Some(canonical(server)),
+                    server: Some(server),
                     devices: vec![id],
                 },
                 Some(Action::AddServer(server)) => Request::AddServer {
                     server: canonical(server),
                 },
-                Some(Action::RemoveServer(server)) => Request::RemoveServer {
-                    server: canonical(server),
-                },
-                Some(Action::SetAlias { server, alias }) => Request::SetAlias {
-                    server: canonical(server),
-                    alias,
-                },
+                Some(Action::RemoveServer(server)) => Request::RemoveServer { server },
+                Some(Action::SetAlias { server, alias }) => Request::SetAlias { server, alias },
                 Some(Action::SetNote { server, id, note }) => Request::SetNote {
-                    server: Some(canonical(server)),
+                    server: Some(server),
                     device: id,
                     note,
                 },
                 Some(Action::SetTags { server, id, tags }) => Request::SetTags {
-                    server: Some(canonical(server)),
+                    server: Some(server),
                     device: id,
                     tags,
                 },

@@ -30,6 +30,19 @@ static SemaphoreHandle_t s_io_lock;
 static SemaphoreHandle_t s_reader_done;
 static volatile bool s_link_dead;
 
+/* The console and the gadget are the same USB port, so attaching hides the
+ * very logs that would explain a failed attach. Setting this to 1 makes the
+ * bridge stop after reading the descriptors and wait for someone to ask for
+ * the device (console command `attach`, or GET /attach on the control API);
+ * that is how a gadget problem is debugged. Normal use attaches at once. */
+#define HOLD_ATTACH 0
+
+static volatile bool s_attach_wanted;
+
+void bridge_attach(void) {
+    s_attach_wanted = true;
+}
+
 static void io_lock(void *ctx) {
     (void)ctx;
     xSemaphoreTake(s_io_lock, portMAX_DELAY);
@@ -291,10 +304,25 @@ static void bridge_task(void *arg) {
         s_mirror.cap = sizeof(s_mirror_buf);
         s_link_dead = false;
 
+        if (HOLD_ATTACH && !s_attach_wanted) {
+            ESP_LOGW(TAG, "descriptors ready; waiting for attach (console: attach, HTTP: GET /attach)");
+            while (!s_attach_wanted && config_generation() == gen) {
+                vTaskDelay(pdMS_TO_TICKS(500));
+            }
+            if (config_generation() != gen) {
+                close(fd);
+                continue;
+            }
+        }
+
         console_stop();
-        if (gadget_install(&s_mirror) != ESP_OK) {
-            close(fd);
+        esp_err_t attach_err = gadget_install(&s_mirror);
+        if (attach_err != ESP_OK) {
+            /* The console was down while this failed, so say it again once it
+             * is back: otherwise the reason is only in the log ring. */
             console_start();
+            ESP_LOGE(TAG, "gadget install failed: %s", esp_err_to_name(attach_err));
+            close(fd);
             vTaskDelay(pdMS_TO_TICKS(3000));
             continue;
         }

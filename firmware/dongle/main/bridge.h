@@ -9,3 +9,6 @@
 #include "config.h"
 
 void bridge_start(dongle_config_t *cfg);
+
+/* Installs the gadget now instead of on the bridge's own schedule. */
+void bridge_attach(void);

@@ -10,13 +10,36 @@
 #include "tinyusb_cdc_acm.h"
 #include "tinyusb_default_config.h"
 
+#include "bridge.h"
 #include "config.h"
+
+#include <stdarg.h>
 
 static const char *TAG = "console";
 
 static bool s_running;
 static bool s_task;
 static dongle_config_t *s_cfg;
+
+/* Logs go to the CDC console as well: once TinyUSB owns the port there is no
+ * other way to read them, and debugging needs them more than the help text. */
+static vprintf_like_t s_prev_log;
+
+static int cdc_vprintf(const char *fmt, va_list ap) {
+    char buf[200];
+    va_list copy;
+    va_copy(copy, ap);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    if (s_running) {
+        tinyusb_cdcacm_write_queue(TINYUSB_CDC_ACM_0, (const uint8_t *)buf, strlen(buf));
+        tinyusb_cdcacm_write_flush(TINYUSB_CDC_ACM_0, 0);
+    }
+    if (s_prev_log != NULL) {
+        s_prev_log(fmt, copy);
+    }
+    va_end(copy);
+    return n;
+}
 
 static void write_str(const char *s) {
     tinyusb_cdcacm_write_queue(TINYUSB_CDC_ACM_0, (const uint8_t *)s, strlen(s));
@@ -28,6 +51,7 @@ static void help(void) {
               "  server <host>   farplug server address\r\n"
               "  device <busid>  device to attach, empty for the only one\r\n"
               "  status          what this dongle is set to\r\n"
+              "  attach          present the device to this host\r\n"
               "  help\r\n\r\n");
 }
 
@@ -66,6 +90,11 @@ static void handle_line(char *line) {
         snprintf(buf, sizeof(buf), "server %s\r\ndevice %s\r\n", s_cfg->server,
                  s_cfg->busid[0] != 0 ? s_cfg->busid : "(only one exported)");
         write_str(buf);
+        return;
+    }
+    if (strcmp(line, "attach") == 0) {
+        bridge_attach();
+        write_str("attaching\r\n");
         return;
     }
     if (strcmp(line, "help") == 0) {
@@ -128,6 +157,9 @@ esp_err_t console_start(void) {
         return err;
     }
     s_running = true;
+    if (s_prev_log == NULL) {
+        s_prev_log = esp_log_set_vprintf(cdc_vprintf);
+    }
     if (!s_task) {
         s_task = xTaskCreate(console_task, "console", 4096, NULL, 3, NULL) == pdPASS;
     }

@@ -8,6 +8,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "tinyusb.h"
+#include "tusb_config.h"
 #include "tinyusb_default_config.h"
 #include "tusb.h"
 
@@ -90,6 +91,11 @@ static ep_state_t s_eps[GADGET_MAX_ENDPOINTS];
 /* Held while TinyUSB is touched from the worker, and while it is torn down. */
 static SemaphoreHandle_t s_usb_lock;
 static volatile bool s_active;
+
+/* Whether the class driver should be part of the TinyUSB device. It must be 0
+ * while the console's own CDC device owns the port: a registered driver gets
+ * its reset and open callbacks from any device, and ours has no queue then. */
+static volatile bool s_driver_wanted;
 static TaskHandle_t s_worker;
 
 /* A control transfer forwarded from the TinyUSB task, which waits for it. */
@@ -101,6 +107,9 @@ static int32_t s_ctrl_status;
 static bool s_ctrl_out_pending;
 
 static void post(event_kind_t kind, uint8_t idx, uint16_t len, int32_t status) {
+    if (s_events == NULL) {
+        return; /* TinyUSB is up for the console, not for a mirrored device */
+    }
     gadget_event_t ev = {.kind = kind, .idx = idx, .len = len, .status = status};
     xQueueSend(s_events, &ev, 0);
 }
@@ -379,6 +388,9 @@ static bool gd_deinit(void) {
 
 static void gd_reset(uint8_t rhport) {
     (void)rhport;
+    if (!s_active) {
+        return;
+    }
     post(EV_RESET, 0, 0, 0);
 }
 
@@ -554,7 +566,7 @@ static usbd_class_driver_t const s_drivers[] = {
 };
 
 usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count) {
-    *driver_count = 1;
+    *driver_count = s_driver_wanted ? 1 : 0;
     return s_drivers;
 }
 
@@ -569,6 +581,12 @@ esp_err_t gadget_store(const uint8_t *device, size_t device_len, const uint8_t *
         return ESP_ERR_INVALID_ARG;
     }
     memcpy(s_device, device, sizeof(s_device));
+
+    /* bMaxPacketSize0 belongs to the gadget, not to the device we cloned: the
+     * host reads the descriptor in packets of that size, and TinyUSB answers
+     * with CFG_TUD_ENDPOINT0_SIZE. Copying the device's value (often 8) makes
+     * the very first descriptor read fail. */
+    s_device[7] = CFG_TUD_ENDPOINT0_SIZE;
     s_device_len = sizeof(s_device);
     memcpy(s_config, config, config_len);
     s_config_len = config_len;
@@ -625,6 +643,7 @@ esp_err_t gadget_install(usbip_mirror_t *mirror) {
     cfg.descriptor.string_count = 4;
 
     xSemaphoreTake(s_usb_lock, portMAX_DELAY);
+    s_driver_wanted = true;
     esp_err_t err = tinyusb_driver_install(&cfg);
     if (err == ESP_OK) {
         s_rhport = 0;
@@ -633,6 +652,7 @@ esp_err_t gadget_install(usbip_mirror_t *mirror) {
     }
     xSemaphoreGive(s_usb_lock);
     if (err != ESP_OK) {
+        s_driver_wanted = false;
         ESP_LOGE(TAG, "tinyusb_driver_install: %s", esp_err_to_name(err));
         return err;
     }
@@ -649,6 +669,7 @@ void gadget_uninstall(void) {
     }
     xSemaphoreTake(s_usb_lock, portMAX_DELAY);
     s_active = false;
+    s_driver_wanted = false;
     tinyusb_driver_uninstall();
     s_installed = false;
     xSemaphoreGive(s_usb_lock);

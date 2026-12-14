@@ -7,6 +7,9 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 
+#include "bridge.h"
+#include "logring.h"
+
 static const char *TAG = "http";
 static dongle_config_t *s_cfg;
 static volatile bool s_attached;
@@ -103,11 +106,28 @@ static esp_err_t config_handler(httpd_req_t *req) {
     return httpd_resp_send(req, body, n);
 }
 
+/* What the firmware has been saying, since there may be no other channel. */
+static esp_err_t log_handler(httpd_req_t *req) {
+    static char buf[2048];
+    size_t n = logring_take(buf, sizeof(buf));
+    httpd_resp_set_type(req, "text/plain");
+    return httpd_resp_send(req, buf, n);
+}
+
+/* Presents the mirrored device to this host. */
+static esp_err_t attach_handler(httpd_req_t *req) {
+    bridge_attach();
+    return httpd_resp_sendstr(req, "attaching\n");
+}
+
 esp_err_t http_start(dongle_config_t *cfg) {
     s_cfg = cfg;
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.lru_purge_enable = true;
+    /* The default asks for more sockets than lwIP has left after the HTTP
+     * server's own internal ones, and httpd refuses to start at all. */
+    config.max_open_sockets = 4;
 
     httpd_handle_t server = NULL;
     esp_err_t err = httpd_start(&server, &config);
@@ -121,6 +141,16 @@ esp_err_t http_start(dongle_config_t *cfg) {
         .method = HTTP_GET,
         .handler = status_handler,
     };
+    httpd_uri_t attach = {
+        .uri = "/attach",
+        .method = HTTP_GET,
+        .handler = attach_handler,
+    };
+    httpd_uri_t getlog = {
+        .uri = "/log",
+        .method = HTTP_GET,
+        .handler = log_handler,
+    };
     httpd_uri_t setconfig = {
         .uri = "/config",
         .method = HTTP_POST,
@@ -128,6 +158,8 @@ esp_err_t http_start(dongle_config_t *cfg) {
     };
     httpd_register_uri_handler(server, &status);
     httpd_register_uri_handler(server, &setconfig);
+    httpd_register_uri_handler(server, &getlog);
+    httpd_register_uri_handler(server, &attach);
     ESP_LOGI(TAG, "control API on port %d", config.server_port);
     return ESP_OK;
 }

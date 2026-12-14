@@ -117,6 +117,21 @@ curl http://<dongle>/status
 curl -X POST 'http://<dongle>/config?server=192.168.2.144&device=printer'
 ```
 
+`GET /log` returns the last few kilobytes of log, which is the only way to read
+it once the mirrored device owns the USB port. The console and the gadget are
+the same port on a single-port board: while `HOLD_ATTACH` in `bridge.c` is 1 the
+bridge reads the descriptors and then waits, so `attach` on the console (or
+`GET /attach`) is what finally presents the device — that is how a gadget that
+fails to enumerate is debugged without going blind.
+
+A panic is written to the `coredump` partition, so it can be read back with no
+console at all:
+
+```sh
+esptool.py --chip esp32s3 --port /dev/ttyACM0 read_flash 0x310000 0x10000 core.bin
+esp-coredump info_corefile -c core.bin -t raw build/farplug_dongle.elf
+```
+
 Current state: Wi-Fi, NVS config, the HTTP API, the client half of the
 protocol, and the gadget's descriptor path — the dongle lists the server's
 devices, imports the one it was told to, reads the device, configuration and

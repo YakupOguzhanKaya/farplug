@@ -381,8 +381,7 @@ static void bridge_task(void *arg) {
          * has been served, so it must not stay armed for the next round. */
         s_attach_wanted = false;
         xTaskCreate(reader_task, "usbip_rx", 4096, NULL, 5, NULL);
-        http_set_attached(true);
-        led_state(DONGLE_LED_ATTACHED);
+        http_set_attached(true); /* the LED follows the host's attach event */
 
         /* Hold the session until the config changes, the link dies, or someone
          * detaches. */

@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "led.h"
+
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -609,6 +611,25 @@ esp_err_t gadget_store(const uint8_t *device, size_t device_len, const uint8_t *
     return ESP_OK;
 }
 
+/* The host is the one that knows when the device has actually been taken:
+ * green the moment install returns is a lie of up to a second. */
+static void on_usb_event(tinyusb_event_t *event, void *arg) {
+    switch (event->id) {
+    case TINYUSB_EVENT_ATTACHED:
+        if (s_installed && s_active) {
+            led_state(DONGLE_LED_ATTACHED);
+        }
+        break;
+    case TINYUSB_EVENT_DETACHED:
+        if (s_installed) {
+            led_state(DONGLE_LED_DETACHED);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 esp_err_t gadget_install(usbip_mirror_t *mirror) {
     if (s_device_len == 0 || s_config_len == 0) {
         return ESP_ERR_INVALID_STATE;
@@ -641,6 +662,8 @@ esp_err_t gadget_install(usbip_mirror_t *mirror) {
     cfg.descriptor.full_speed_config = s_config;
     cfg.descriptor.string = s_string_ptrs;
     cfg.descriptor.string_count = 4;
+    cfg.event_cb = on_usb_event;
+    cfg.event_arg = NULL;
 
     xSemaphoreTake(s_usb_lock, portMAX_DELAY);
     s_driver_wanted = true;

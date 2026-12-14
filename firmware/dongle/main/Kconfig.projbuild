@@ -18,6 +18,23 @@ menu "farplug dongle"
             runtime over the control API, which stores it in NVS and wins over
             this default.
 
+    config DONGLE_LED_GPIO
+        int "Status LED pin (WS2812), -1 for none"
+        default 21
+        help
+            The board's addressable status LED. It differs between Super Mini
+            clones and is not always where the vendor claims, so -1 disables it
+            and /blackout can find the real one.
+
+    config DONGLE_LED_BRIGHTNESS
+        int "Status LED brightness, percent"
+        range 0 100
+        default 0
+        help
+            Full brightness on a WS2812 is blinding at arm's length, so it
+            starts off: the control page has a brightness field, and 0 keeps
+            the LED dark until somebody wants it.
+
     config DONGLE_BUSID
         string "Default device"
         default ""

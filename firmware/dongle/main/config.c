@@ -12,6 +12,7 @@ static const char *KEY_SERVER = "server";
 static const char *KEY_BUSID = "busid";
 static const char *KEY_SSID = "ssid";
 static const char *KEY_PASS = "pass";
+static const char *KEY_LED = "led";
 
 static unsigned s_generation;
 
@@ -29,6 +30,7 @@ void config_load(dongle_config_t *cfg) {
     copy_out(cfg->busid, sizeof(cfg->busid), CONFIG_DONGLE_BUSID);
     copy_out(cfg->ssid, sizeof(cfg->ssid), CONFIG_DONGLE_WIFI_SSID);
     copy_out(cfg->pass, sizeof(cfg->pass), CONFIG_DONGLE_WIFI_PASSWORD);
+    cfg->led = CONFIG_DONGLE_LED_BRIGHTNESS;
 
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) {
@@ -49,6 +51,7 @@ void config_load(dongle_config_t *cfg) {
     len = sizeof(cfg->pass);
     if (nvs_get_str(h, KEY_PASS, cfg->pass, &len) != ESP_OK) {
         copy_out(cfg->pass, sizeof(cfg->pass), CONFIG_DONGLE_WIFI_PASSWORD);
+    cfg->led = CONFIG_DONGLE_LED_BRIGHTNESS;
     }
     nvs_close(h);
 
@@ -66,6 +69,9 @@ bool config_save(const dongle_config_t *cfg) {
     err = nvs_set_str(h, KEY_SERVER, cfg->server);
     if (err == ESP_OK) {
         err = nvs_set_str(h, KEY_BUSID, cfg->busid);
+    }
+    if (err == ESP_OK) {
+        err = nvs_set_u8(h, KEY_LED, cfg->led);
     }
     if (err == ESP_OK) {
         err = nvs_commit(h);

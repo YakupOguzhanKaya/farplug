@@ -13,6 +13,7 @@
 
 #include "bridge.h"
 #include "download.h"
+#include "led.h"
 #include "logring.h"
 #include "wifi.h"
 
@@ -116,9 +117,9 @@ static esp_err_t status_handler(httpd_req_t *req) {
     char body[400];
     int n = snprintf(body, sizeof(body),
                      "{\"server\":\"%s\",\"busid\":\"%s\",\"ssid\":\"%s\","
-                     "\"setup\":%s,\"attached\":%s}\n",
+                     "\"setup\":%s,\"attached\":%s,\"led\":%u}\n",
                      s_cfg->server, s_cfg->busid, ssid, s_setup ? "true" : "false",
-                     s_attached ? "true" : "false");
+                     s_attached ? "true" : "false", (unsigned)s_cfg->led);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, body, n);
 }
@@ -142,10 +143,15 @@ static esp_err_t config_handler(httpd_req_t *req) {
         next.busid[sizeof(next.busid) - 1] = 0;
         changed = true;
     }
+    if (param(params, "led", value, sizeof(value))) {
+        int pct = atoi(value);
+        next.led = pct < 0 ? 0 : (pct > 100 ? 100 : (uint8_t)pct);
+        changed = true;
+    }
 
     if (!changed) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "need server= and/or device=\n");
+        return httpd_resp_sendstr(req, "need server=, device= and/or led=\n");
     }
 
     if (!config_save(&next)) {
@@ -153,6 +159,7 @@ static esp_err_t config_handler(httpd_req_t *req) {
         return httpd_resp_sendstr(req, "could not save\n");
     }
     *s_cfg = next;
+    led_brightness(s_cfg->led);
 
     char body[160];
     int n = snprintf(body, sizeof(body), "{\"server\":\"%s\",\"busid\":\"%s\"}\n",
@@ -230,7 +237,9 @@ static esp_err_t wifi_handler(httpd_req_t *req) {
         return httpd_resp_sendstr(req, "could not save\n");
     }
 
+    led_state(DONGLE_LED_CONNECTING);
     bool joined = wifi_connect(ssid, pass, 25000) == ESP_OK;
+    led_state(DONGLE_LED_SETUP);
     char ip[20] = "";
     if (joined) {
         esp_netif_ip_info_t info;
@@ -261,6 +270,51 @@ static esp_err_t forget_handler(httpd_req_t *req) {
     }
     schedule_reboot(1200);
     return httpd_resp_sendstr(req, "wifi forgotten; rebooting into setup\n");
+}
+
+/* Turns off anything that could be an addressable LED on this board, one
+ * candidate pin at a time: the point is to find out which pin the light is
+ * actually on, by making it go dark. */
+static const int k_led_pins[] = {21, 48, 47, 38, 18, 17, 16, 15, 14, 13, 12, 11,
+                                 10, 9,  8,  7,  6,  5,  4,  2,  39, 40, 41, 42};
+
+static esp_err_t blackout_handler(httpd_req_t *req) {
+    int tried = 0;
+    for (size_t i = 0; i < sizeof(k_led_pins) / sizeof(k_led_pins[0]); i++) {
+        if (led_send(k_led_pins[i], 0, 0, 0)) {
+            tried++;
+        }
+    }
+    char body[64];
+    int n = snprintf(body, sizeof(body), "black sent to %d pins\n", tried);
+    return httpd_resp_send(req, body, n);
+}
+
+/* One frame to one pin: GET /led?gpio=21&rgb=ff8000 */
+static esp_err_t led_handler(httpd_req_t *req) {
+    char params[128];
+    read_params(req, params, sizeof(params));
+    char value[32];
+    int gpio = -1;
+    if (param(params, "gpio", value, sizeof(value))) {
+        gpio = atoi(value);
+    }
+    uint8_t r = 0, g = 0, b = 0;
+    if (param(params, "rgb", value, sizeof(value))) {
+        unsigned long hex = strtoul(value, NULL, 16);
+        r = (uint8_t)(hex >> 16);
+        g = (uint8_t)(hex >> 8);
+        b = (uint8_t)hex;
+    }
+    if (gpio < 0) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "gpio=N?\n");
+    }
+    if (!led_send(gpio, r, g, b)) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        return httpd_resp_sendstr(req, "could not drive that pin\n");
+    }
+    return httpd_resp_sendstr(req, "sent\n");
 }
 
 /* Reboots into the ROM bootloader so a flash needs no button presses. */
@@ -312,6 +366,8 @@ static const char s_page[] =
     "<input id=server name=server placeholder=farplug.local autocomplete=off spellcheck=false>\n"
     "<label for=device>device</label>\n"
     "<input id=device name=device placeholder='empty = the only one exported' autocomplete=off spellcheck=false>\n"
+    "<label for=led>status led brightness (%)</label>\n"
+    "<input id=led name=led type=number min=0 max=100 step=5>\n"
     "<div class=row><button type=submit>save</button><button type=button id=go>attach</button><button type=button id=stop>detach</button><button type=button id=clear>clear</button><button type=button id=flash>flash mode</button></div>\n"
     "</form>\n"
     "<pre id=log></pre>\n"
@@ -328,7 +384,7 @@ static const char s_page[] =
     "}\n"
     "async function show(){\n"
     "  const s=await (await fetch('/status')).json();\n"
-    "  q('server').value=s.server; q('device').value=s.busid;\n"
+    "  q('server').value=s.server; q('device').value=s.busid; q('led').value=s.led;\n"
     "  q('net').dataset.cur=s.ssid;\n"
     "  if(!q('net').options.length || q('net').selectedIndex<0){ q('net').innerHTML='<option>'+s.ssid+'</option>'; q('net').value=s.ssid; }\n"
     "  const none=!s.server;\n"
@@ -374,7 +430,7 @@ esp_err_t http_start(dongle_config_t *cfg) {
     /* The default asks for more sockets than lwIP has left after the HTTP
      * server's own internal ones, and httpd refuses to start at all. */
     config.max_open_sockets = 4;
-    config.max_uri_handlers = 12;
+    config.max_uri_handlers = 14;
     /* The device form copies the whole config struct onto the stack, and the
      * Wi-Fi handler joins a network from here; 4 KB overflowed (coredump). */
     config.stack_size = 8192;
@@ -426,6 +482,16 @@ esp_err_t http_start(dongle_config_t *cfg) {
         .method = HTTP_POST,
         .handler = forget_handler,
     };
+    httpd_uri_t led = {
+        .uri = "/led",
+        .method = HTTP_GET,
+        .handler = led_handler,
+    };
+    httpd_uri_t blackout = {
+        .uri = "/blackout",
+        .method = HTTP_GET,
+        .handler = blackout_handler,
+    };
     httpd_uri_t download = {
         .uri = "/download",
         .method = HTTP_POST,
@@ -444,6 +510,8 @@ esp_err_t http_start(dongle_config_t *cfg) {
     httpd_register_uri_handler(server, &scan);
     httpd_register_uri_handler(server, &setwifi);
     httpd_register_uri_handler(server, &forget);
+    httpd_register_uri_handler(server, &led);
+    httpd_register_uri_handler(server, &blackout);
     httpd_register_uri_handler(server, &download);
     httpd_register_uri_handler(server, &page);
     ESP_LOGI(TAG, "control API on port %d", config.server_port);

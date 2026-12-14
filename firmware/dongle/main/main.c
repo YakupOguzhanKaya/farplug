@@ -20,6 +20,7 @@
 #include "config.h"
 #include "console.h"
 #include "http.h"
+#include "led.h"
 #include "logudp.h"
 #include "logring.h"
 #include "setup.h"
@@ -44,10 +45,12 @@ void app_main(void) {
     config_load(&cfg);
 
     logring_start();
+    led_init(cfg.led);
 
     /* Nothing set up yet: no network to join, so hand the USB port to the
      * setup adapter and let the host open http://192.168.4.1/. */
     if (!config_has_wifi(&cfg)) {
+        led_state(DONGLE_LED_SETUP);
         setup_run(&cfg);
         return;
     }
@@ -56,6 +59,7 @@ void app_main(void) {
     console_start();
 
     ESP_LOGI(TAG, "waiting for Wi-Fi");
+    led_state(DONGLE_LED_CONNECTING);
     for (int attempt = 0; attempt < JOIN_ATTEMPTS; attempt++) {
         if (wifi_connect(cfg.ssid, cfg.pass, JOIN_TIMEOUT_MS) == ESP_OK) {
             break;
@@ -68,6 +72,7 @@ void app_main(void) {
      * silent forever. Give the port to the setup adapter instead. */
     if (!wifi_connected()) {
         ESP_LOGE(TAG, "no Wi-Fi: falling back to setup mode");
+        led_state(DONGLE_LED_SETUP);
         console_stop();
         setup_run(&cfg);
         return;

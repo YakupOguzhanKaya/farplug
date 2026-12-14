@@ -2,19 +2,40 @@
  * while tapping RESET does by hand: esptool then finds the board without any
  * button presses.
  *
- * Only the RTC flag, nothing about the USB peripheral. Telling the ROM the USB
- * was already initialized (USBDC_PERSIST_ENA) is for boards whose console is
- * the USB-Serial-JTAG; this firmware runs its own TinyUSB device, and with
- * that flag the ROM skips its own setup, enumerates halfway and then never
- * answers a control request.
+ * The USB port has to be handed over first. TinyUSB owns the USB device
+ * controller and the PHY shared with the ROM's USB-Serial-JTAG; restarting
+ * with that still installed leaves the ROM enumerating but never answering a
+ * control request, and the board is then invisible until it is unplugged.
+ * Uninstalling deletes the PHY, so the ROM brings up its own.
+ *
+ * The real work runs in its own task: the caller is an HTTP or console
+ * handler, and tearing the USB stack down from under it would be rude.
  */
 #pragma once
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_log.h"
 #include "esp_system.h"
 #include "soc/rtc_cntl_reg.h"
 #include "soc/soc.h"
+#include "tinyusb.h"
 
-static inline void dongle_enter_download(void) {
+static void dongle_download_task(void *arg) {
+    /* Let the reply reach the person who pressed the button. */
+    vTaskDelay(pdMS_TO_TICKS(400));
+
+    esp_err_t err = tinyusb_driver_uninstall();
+    if (err != ESP_OK) {
+        ESP_LOGW("download", "could not release USB: %s", esp_err_to_name(err));
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+
     REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
     esp_restart();
+    vTaskDelete(NULL);
+}
+
+static inline void dongle_enter_download(void) {
+    xTaskCreate(dongle_download_task, "download", 4096, NULL, 5, NULL);
 }

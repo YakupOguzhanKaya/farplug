@@ -13,6 +13,7 @@
 #include "descriptors.h"
 #include "console.h"
 #include "gadget.h"
+#include "led.h"
 #include "http.h"
 #include "usbip_proto.h"
 
@@ -53,6 +54,7 @@ void bridge_detach(void) {
 /* Parks until someone asks for the device again. The session is already gone,
  * so the server's device is free and the console has the USB port back. */
 static void bridge_wait_detached(void) {
+    led_state(DONGLE_LED_DETACHED);
     ESP_LOGI(TAG, "waiting for attach (console: attach, HTTP: GET /attach)");
     /* A config change does not wake this up: saving is not presenting, and the
      * new server or device is picked up when attach actually asks for it. */
@@ -268,6 +270,7 @@ static void bridge_task(void *arg) {
          * page, and then there is no point dialing a host name that is not
          * there. Wait for one to be set. */
         if (cfg->server[0] == 0) {
+            led_state(DONGLE_LED_DETACHED);
             ESP_LOGW(TAG, "no server set; waiting for one");
             while (cfg->server[0] == 0 && !s_detach_wanted && config_generation() == gen) {
                 vTaskDelay(pdMS_TO_TICKS(500));
@@ -280,6 +283,7 @@ static void bridge_task(void *arg) {
             continue;
         }
 
+        led_state(DONGLE_LED_CONNECTING);
         int fd = dial(cfg->server, USBIP_DEFAULT_PORT);
         if (fd < 0) {
             ESP_LOGW(TAG, "cannot reach %s, retrying", cfg->server);
@@ -378,6 +382,7 @@ static void bridge_task(void *arg) {
         s_attach_wanted = false;
         xTaskCreate(reader_task, "usbip_rx", 4096, NULL, 5, NULL);
         http_set_attached(true);
+        led_state(DONGLE_LED_ATTACHED);
 
         /* Hold the session until the config changes, the link dies, or someone
          * detaches. */
@@ -397,6 +402,7 @@ static void bridge_task(void *arg) {
             s_attach_wanted = false;
         }
         http_set_attached(false);
+        led_state(DONGLE_LED_DETACHED);
         gadget_uninstall();
         shutdown(fd, SHUT_RDWR);
         xSemaphoreTake(s_reader_done, portMAX_DELAY);

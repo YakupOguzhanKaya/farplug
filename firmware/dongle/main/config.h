@@ -10,6 +10,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #define DONGLE_SERVER_LEN 64
 #define DONGLE_BUSID_LEN 32
@@ -21,6 +22,7 @@ typedef struct {
     char busid[DONGLE_BUSID_LEN];
     char ssid[DONGLE_SSID_LEN];
     char pass[DONGLE_PASS_LEN];
+    uint8_t led; /* status LED brightness, percent */
 } dongle_config_t;
 
 void config_load(dongle_config_t *cfg);

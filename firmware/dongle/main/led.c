@@ -142,8 +142,10 @@ static void led_task(void *arg) {
             g = 255;
             break;
         case DONGLE_LED_DETACHED:
+            /* Yellow rather than amber: at 2 percent the green channel rounds
+             * away and an amber LED reads as plain red. */
             r = 255;
-            g = 90;
+            g = 200;
             break;
         default:
             break;

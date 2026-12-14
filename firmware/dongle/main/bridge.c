@@ -263,6 +263,17 @@ static void bridge_task(void *arg) {
 
         unsigned gen = config_generation();
 
+        /* Nothing to mirror: the server and device can be cleared from the
+         * page, and then there is no point dialing a host name that is not
+         * there. Wait for one to be set. */
+        if (cfg->server[0] == 0) {
+            ESP_LOGW(TAG, "no server set; waiting for one");
+            while (cfg->server[0] == 0 && !s_detach_wanted && config_generation() == gen) {
+                vTaskDelay(pdMS_TO_TICKS(500));
+            }
+            continue;
+        }
+
         int fd = dial(cfg->server, USBIP_DEFAULT_PORT);
         if (fd < 0) {
             ESP_LOGW(TAG, "cannot reach %s, retrying", cfg->server);

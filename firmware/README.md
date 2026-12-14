@@ -139,7 +139,13 @@ curl http://<dongle>/detach          # take it away again; the server frees it
 curl http://<dongle>/scan            # nearby networks, as JSON
 curl -X POST 'http://<dongle>/wifi?ssid=...&pass=...'   # save and reboot
 curl -X POST http://<dongle>/wifi-forget                # erase, back to setup
+curl -X POST 'http://<dongle>/config?server=&device='    # forget both, detach
 ```
+
+An empty value clears the stored one: the dongle detaches the device, and with
+no server set it simply waits instead of dialing a name that is not there. The
+compiled-in defaults for server and device are empty for the same reason: a new
+board should not come up pointing at somebody's LAN.
 
 Open `http://<dongle>/` in a browser for the same controls as a page: Wi-Fi
 network and password, server and device fields, attach/detach, forget. It is

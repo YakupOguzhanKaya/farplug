@@ -6,6 +6,7 @@
 
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_netif.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -47,7 +48,7 @@ static bool param(const char *src, const char *key, char *dst, size_t cap) {
             dst[n++] = *p++;
         }
         dst[n] = 0;
-        return n > 0;
+        return true; /* present, even when empty: the caller may be clearing it */
     }
     return false;
 }
@@ -94,14 +95,17 @@ static void json_escape(char *dst, size_t cap, const char *src) {
 
 /* Runs after the reply has gone out: the gadget or the network is about to be
  * rebuilt, and the browser would otherwise see the connection die mid-response. */
+static uint32_t s_reboot_delay_ms = 1200;
+
 static void reboot_task(void *arg) {
     (void)arg;
-    vTaskDelay(pdMS_TO_TICKS(1200));
+    vTaskDelay(pdMS_TO_TICKS(s_reboot_delay_ms));
     esp_restart();
     vTaskDelete(NULL);
 }
 
-static void schedule_reboot(void) {
+static void schedule_reboot(uint32_t delay_ms) {
+    s_reboot_delay_ms = delay_ms;
     xTaskCreate(reboot_task, "reboot", 2048, NULL, 5, NULL);
 }
 
@@ -119,7 +123,7 @@ static esp_err_t status_handler(httpd_req_t *req) {
 }
 
 static esp_err_t config_handler(httpd_req_t *req) {
-    char params[320];
+    char params[256];
     read_params(req, params, sizeof(params));
 
     dongle_config_t next = *s_cfg;
@@ -149,7 +153,7 @@ static esp_err_t config_handler(httpd_req_t *req) {
     }
     *s_cfg = next;
 
-    char body[200];
+    char body[160];
     int n = snprintf(body, sizeof(body), "{\"server\":\"%s\",\"busid\":\"%s\"}\n",
                      s_cfg->server, s_cfg->busid);
     httpd_resp_set_type(req, "application/json");
@@ -188,8 +192,11 @@ static esp_err_t scan_handler(httpd_req_t *req) {
     return httpd_resp_send(req, buf, n);
 }
 
-/* Saves Wi-Fi credentials and reboots: the network stack, the netif and the
- * gadget are all built around them, so a restart is the clean way. */
+/* Saves Wi-Fi credentials, joins the network while the page is still reachable,
+ * and reports the address the board got: over USB that address is the one
+ * thing the host cannot find out any other way. Then it restarts, because the
+ * network stack, the netif and the gadget are all built around the credentials
+ * and the USB port has to go back to the mirrored device. */
 static esp_err_t wifi_handler(httpd_req_t *req) {
     char params[320];
     read_params(req, params, sizeof(params));
@@ -207,8 +214,28 @@ static esp_err_t wifi_handler(httpd_req_t *req) {
         httpd_resp_set_status(req, "500 Internal Server Error");
         return httpd_resp_sendstr(req, "could not save\n");
     }
-    schedule_reboot();
-    return httpd_resp_sendstr(req, "saved; rebooting\n");
+
+    bool joined = wifi_connect(ssid, pass, 25000) == ESP_OK;
+    char ip[20] = "";
+    if (joined) {
+        esp_netif_ip_info_t info;
+        if (esp_netif_get_ip_info(esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"), &info) ==
+            ESP_OK) {
+            snprintf(ip, sizeof(ip), IPSTR, IP2STR(&info.ip));
+        }
+    }
+
+    char body[200];
+    int n = snprintf(body, sizeof(body),
+                     "{\"joined\":%s,\"ssid\":\"%s\",\"ip\":\"%s\"}\n",
+                     joined ? "true" : "false", ssid, ip);
+    if (joined) {
+        /* Long enough to read the address, short enough that the device comes
+         * back on this host without being touched. */
+        schedule_reboot(8000);
+    }
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, body, n);
 }
 
 /* Back to setup mode: the board comes up as a USB network adapter again. */
@@ -217,7 +244,7 @@ static esp_err_t forget_handler(httpd_req_t *req) {
         httpd_resp_set_status(req, "500 Internal Server Error");
         return httpd_resp_sendstr(req, "could not erase\n");
     }
-    schedule_reboot();
+    schedule_reboot(1200);
     return httpd_resp_sendstr(req, "wifi forgotten; rebooting into setup\n");
 }
 
@@ -261,7 +288,7 @@ static const char s_page[] =
     "<input id=server name=server placeholder=farplug.local autocomplete=off spellcheck=false>\n"
     "<label for=device>device</label>\n"
     "<input id=device name=device placeholder='empty = the only one exported' autocomplete=off spellcheck=false>\n"
-    "<div class=row><button type=submit>save</button><button type=button id=go>attach</button><button type=button id=stop>detach</button></div>\n"
+    "<div class=row><button type=submit>save</button><button type=button id=go>attach</button><button type=button id=stop>detach</button><button type=button id=clear>clear</button></div>\n"
     "</form>\n"
     "<pre id=log></pre>\n"
     "<script>\n"
@@ -282,14 +309,25 @@ static const char s_page[] =
     "  if(!q('net').options.length || q('net').selectedIndex<0){ q('net').innerHTML='<option>'+s.ssid+'</option>'; q('net').value=s.ssid; }\n"
     "  q('state').textContent=s.setup\n"
     "    ? (s.ssid?'joined '+s.ssid+'; not attached yet':'setup mode: pick a wifi network below')\n"
-    "    : (s.attached?'attached: '+s.busid+' is presented to this host':(s.ssid?'detached: on '+s.ssid:'detached: no wifi'));\n"
+    "    : !s.server ? 'nothing configured: set a server below'\n"
+    "    : (s.attached?'attached: '+(s.busid||'the only device')+' is presented to this host'\n"
+    "    : 'detached: on '+s.ssid);\n"
     "}\n"
     "q('scan').onclick=scan;\n"
-    "q('wifi').onsubmit=async e=>{e.preventDefault();q('state').textContent='saving wifi, the board will restart';await post('/wifi',new URLSearchParams(new FormData(e.target)).toString());};\n"
+    "q('wifi').onsubmit=async e=>{\n"
+    "  e.preventDefault();\n"
+    "  q('state').textContent='joining '+q('net').value+', up to 25 seconds';\n"
+    "  let r=null;\n"
+    "  try{ r=await (await post('/wifi',new URLSearchParams(new FormData(e.target)).toString())).json(); }catch(err){}\n"
+    "  q('state').textContent = r&&r.joined\n"
+    "    ? 'joined '+r.ssid+'. address: '+r.ip+' -- this page restarts in a few seconds'\n"
+    "    : 'could not join. check the password and the network, then try again';\n"
+    "};\n"
     "q('forget').onclick=async()=>{q('state').textContent='wifi forgotten, the board will restart in setup mode';await post('/wifi-forget','');};\n"
     "q('cfg').onsubmit=async e=>{e.preventDefault();q('state').textContent='saving';await post('/config',new URLSearchParams(new FormData(e.target)).toString());setTimeout(show,1500);};\n"
     "q('go').onclick=()=>{fetch('/attach');setTimeout(show,2500);};\n"
     "q('stop').onclick=()=>{fetch('/detach');setTimeout(show,800);};\n"
+    "q('clear').onclick=async()=>{q('state').textContent='clearing';await post('/config','server=&device=');setTimeout(show,2000);};\n"
     "fetch('/log').then(r=>r.text()).then(t=>{q('log').textContent=t;});\n"
     "show();\n"
     "</script>\n"
@@ -309,6 +347,9 @@ esp_err_t http_start(dongle_config_t *cfg) {
      * server's own internal ones, and httpd refuses to start at all. */
     config.max_open_sockets = 4;
     config.max_uri_handlers = 12;
+    /* The device form copies the whole config struct onto the stack, and the
+     * Wi-Fi handler joins a network from here; 4 KB overflowed (coredump). */
+    config.stack_size = 8192;
 
     httpd_handle_t server = NULL;
     esp_err_t err = httpd_start(&server, &config);

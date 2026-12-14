@@ -3,15 +3,16 @@ menu "farplug dongle"
     config DONGLE_WIFI_SSID
         string "Wi-Fi network name"
         help
-            The network the dongle joins. It has to be the same one the farplug
-            server is on.
+            The network the dongle joins. Empty means the board asks to be set
+            up over USB on its first boot, which is what a new board should do;
+            set at runtime, this is only the fallback.
 
     config DONGLE_WIFI_PASSWORD
         string "Wi-Fi password"
 
     config DONGLE_SERVER
         string "Default server"
-        default "192.168.2.144"
+        default ""
         help
             Host name or address of the farplug server. Can be changed at
             runtime over the control API, which stores it in NVS and wins over

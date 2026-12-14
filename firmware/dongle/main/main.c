@@ -60,10 +60,9 @@ void app_main(void) {
     console_start();
 
     ESP_LOGI(TAG, "waiting for Wi-Fi");
-    /* Amber, not blue, unless there is a server to reach: joining Wi-Fi is not
-     * connecting to anything, and claiming otherwise makes the light lag
-     * behind reality by however long the join takes. */
-    led_state(cfg.server[0] != 0 ? DONGLE_LED_CONNECTING : DONGLE_LED_DETACHED);
+    /* Blinking while the join is under way; the bridge parks it (yellow) or
+     * presents the device (green) as soon as it is done. */
+    led_state(DONGLE_LED_CONNECTING);
     for (int attempt = 0; attempt < JOIN_ATTEMPTS; attempt++) {
         if (wifi_connect(cfg.ssid, cfg.pass, JOIN_TIMEOUT_MS) == ESP_OK) {
             break;

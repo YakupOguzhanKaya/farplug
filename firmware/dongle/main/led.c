@@ -12,7 +12,7 @@
 #define PIN CONFIG_DONGLE_LED_GPIO
 #define RES_HZ 10000000 /* 0.1 us per tick: a WS2812 bit needs fine steps */
 #define TICK_MS 50
-#define PULSE_MS 1600
+#define BLINK_MS 1000
 
 static volatile dongle_led_t s_state = DONGLE_LED_OFF;
 static volatile dongle_led_t s_previous = DONGLE_LED_OFF;
@@ -126,14 +126,16 @@ static void led_task(void *arg) {
         }
 
         dongle_led_t state = s_state;
-        if (state == DONGLE_LED_CONNECTING &&
+        /* Only from parked: an attach that takes a second should not blink,
+         * but a boot-time join or a setup-mode join should blink at once. */
+        if (state == DONGLE_LED_CONNECTING && s_previous == DONGLE_LED_DETACHED &&
             esp_timer_get_time() - s_changed_us < CONNECTING_GRACE_US) {
             state = s_previous;
         }
         int r = 0, g = 0, b = 0;
         switch (state) {
         case DONGLE_LED_SETUP:
-            b = 200;
+            b = 255; /* solid: this is where the board stays until told otherwise */
             break;
         case DONGLE_LED_CONNECTING:
             b = 255;
@@ -151,11 +153,13 @@ static void led_task(void *arg) {
             break;
         }
 
-        /* Breathing, so "waiting" does not look like "done". */
-        if (state == DONGLE_LED_SETUP || state == DONGLE_LED_CONNECTING) {
-            int phase = (int)((esp_timer_get_time() / 1000) % PULSE_MS);
-            int up = phase < PULSE_MS / 2 ? phase : PULSE_MS - phase;
-            pct = pct * (30 + (up * 70) / (PULSE_MS / 2)) / 100;
+        /* Joining a network blinks, so "working on it" is visibly different
+         * from the steady blue of sitting in setup mode. */
+        if (state == DONGLE_LED_CONNECTING) {
+            int phase = (int)((esp_timer_get_time() / 1000) % BLINK_MS);
+            if (phase >= BLINK_MS / 2) {
+                pct = 0; /* same channel, black frame: the pin stays owned */
+            }
         }
 
         uint32_t packed =

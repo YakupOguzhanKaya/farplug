@@ -4,9 +4,10 @@
  * between clones, which is why it is configurable). Three states matter and
  * one look should be enough to tell them apart:
  *
- *   breathing blue  waiting: no Wi-Fi, or dialing the server
+ *   solid blue      setup mode: no network yet
+ *   blinking blue   joining the Wi-Fi, or dialing the server
  *   green           the device is presented to this host
- *   amber           parked: configured, not presented
+ *   yellow          parked: configured, not presented
  */
 #pragma once
 

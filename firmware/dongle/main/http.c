@@ -117,9 +117,9 @@ static esp_err_t status_handler(httpd_req_t *req) {
     char body[400];
     int n = snprintf(body, sizeof(body),
                      "{\"server\":\"%s\",\"busid\":\"%s\",\"ssid\":\"%s\","
-                     "\"setup\":%s,\"attached\":%s,\"led\":%u}\n",
+                     "\"setup\":%s,\"attached\":%s}\n",
                      s_cfg->server, s_cfg->busid, ssid, s_setup ? "true" : "false",
-                     s_attached ? "true" : "false", (unsigned)s_cfg->led);
+                     s_attached ? "true" : "false");
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, body, n);
 }
@@ -143,15 +143,10 @@ static esp_err_t config_handler(httpd_req_t *req) {
         next.busid[sizeof(next.busid) - 1] = 0;
         changed = true;
     }
-    if (param(params, "led", value, sizeof(value))) {
-        int pct = atoi(value);
-        next.led = pct < 0 ? 0 : (pct > 100 ? 100 : (uint8_t)pct);
-        changed = true;
-    }
 
     if (!changed) {
         httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "need server=, device= and/or led=\n");
+        return httpd_resp_sendstr(req, "need server= and/or device=\n");
     }
 
     if (!config_save(&next)) {
@@ -159,7 +154,6 @@ static esp_err_t config_handler(httpd_req_t *req) {
         return httpd_resp_sendstr(req, "could not save\n");
     }
     *s_cfg = next;
-    led_brightness(s_cfg->led);
 
     char body[160];
     int n = snprintf(body, sizeof(body), "{\"server\":\"%s\",\"busid\":\"%s\"}\n",
@@ -321,8 +315,7 @@ static const char s_page[] =
     "<input id=server name=server placeholder=farplug.local autocomplete=off spellcheck=false>\n"
     "<label for=device>device</label>\n"
     "<input id=device name=device placeholder='empty = the only one exported' autocomplete=off spellcheck=false>\n"
-    "<label for=led>status led brightness (%)</label>\n"
-    "<input id=led name=led type=number min=0 max=100 step=1>\n"
+
     "<div class=row><button type=submit>save</button><button type=button id=go>attach</button><button type=button id=stop>detach</button><button type=button id=clear>clear</button><button type=button id=flash>flash mode</button></div>\n"
     "</form>\n"
     "<pre id=log></pre>\n"
@@ -339,7 +332,7 @@ static const char s_page[] =
     "}\n"
     "async function show(){\n"
     "  const s=await (await fetch('/status')).json();\n"
-    "  q('server').value=s.server; q('device').value=s.busid; q('led').value=s.led;\n"
+    "  q('server').value=s.server; q('device').value=s.busid;\n"
     "  q('net').dataset.cur=s.ssid;\n"
     "  if(!q('net').options.length || q('net').selectedIndex<0){ q('net').innerHTML='<option>'+s.ssid+'</option>'; q('net').value=s.ssid; }\n"
     "  const none=!s.server;\n"

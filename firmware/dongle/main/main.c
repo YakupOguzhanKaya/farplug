@@ -22,6 +22,7 @@
 #include "http.h"
 #include "led.h"
 #include "logudp.h"
+#include "sdkconfig.h"
 #include "logring.h"
 #include "setup.h"
 #include "wifi.h"
@@ -45,7 +46,7 @@ void app_main(void) {
     config_load(&cfg);
 
     logring_start();
-    led_init(cfg.led);
+    led_init(CONFIG_DONGLE_LED_BRIGHTNESS);
 
     /* Nothing set up yet: no network to join, so hand the USB port to the
      * setup adapter and let the host open http://192.168.4.1/. */

@@ -15,7 +15,13 @@
 #define PULSE_MS 1600
 
 static volatile dongle_led_t s_state = DONGLE_LED_OFF;
+static volatile dongle_led_t s_previous = DONGLE_LED_OFF;
+static volatile int64_t s_changed_us;
 static volatile uint8_t s_percent = CONFIG_DONGLE_LED_BRIGHTNESS;
+
+/* A connection that takes a second is not worth announcing: the attach would
+ * flash blue and turn green before anyone could read it. */
+#define CONNECTING_GRACE_US 700000
 
 /* One WS2812 bit is 1.25 us of high-then-low. A 1 is long high, short low; a
  * 0 the other way round. Durations are in 0.1 us ticks. */
@@ -120,6 +126,10 @@ static void led_task(void *arg) {
         }
 
         dongle_led_t state = s_state;
+        if (state == DONGLE_LED_CONNECTING &&
+            esp_timer_get_time() - s_changed_us < CONNECTING_GRACE_US) {
+            state = s_previous;
+        }
         int r = 0, g = 0, b = 0;
         switch (state) {
         case DONGLE_LED_SETUP:
@@ -166,7 +176,12 @@ void led_init(uint8_t percent) {
 }
 
 void led_state(dongle_led_t state) {
+    if (state == s_state) {
+        return;
+    }
+    s_previous = s_state;
     s_state = state;
+    s_changed_us = esp_timer_get_time();
 }
 
 void led_brightness(uint8_t percent) {

@@ -143,7 +143,8 @@ static void led_task(void *arg) {
         if (state == DONGLE_LED_SETUP || state == DONGLE_LED_CONNECTING) {
             int phase = (int)((esp_timer_get_time() / 1000) % PULSE_MS);
             int up = phase < PULSE_MS / 2 ? phase : PULSE_MS - phase;
-            pct = pct * (20 + (up * 80) / (PULSE_MS / 2)) / 100;
+            /* Never down to nothing: a dim LED breathing to 1% looks broken. */
+            pct = pct * (30 + (up * 70) / (PULSE_MS / 2)) / 100;
         }
 
         uint32_t packed = ((uint32_t)pct << 24) | (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;

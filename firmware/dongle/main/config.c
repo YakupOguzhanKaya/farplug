@@ -51,7 +51,9 @@ void config_load(dongle_config_t *cfg) {
     len = sizeof(cfg->pass);
     if (nvs_get_str(h, KEY_PASS, cfg->pass, &len) != ESP_OK) {
         copy_out(cfg->pass, sizeof(cfg->pass), CONFIG_DONGLE_WIFI_PASSWORD);
-    cfg->led = CONFIG_DONGLE_LED_BRIGHTNESS;
+    }
+    if (nvs_get_u8(h, KEY_LED, &cfg->led) != ESP_OK) {
+        cfg->led = CONFIG_DONGLE_LED_BRIGHTNESS;
     }
     nvs_close(h);
 

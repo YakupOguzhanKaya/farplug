@@ -4,9 +4,10 @@
  * server over Wi-Fi and mirrors the remote device's descriptors, so the host
  * binds its own driver and never needs USB/IP (issue #42).
  *
- * Order matters. The console comes up before Wi-Fi, because it is the only
- * channel that shows what the firmware is doing while the network is being
- * sorted out; it is released the moment the mirrored gadget needs the port.
+ * Three things can own the single USB port, in this order of preference:
+ * the setup network adapter (no Wi-Fi configured, or it could not be joined),
+ * the console, and the mirrored device. Only one at a time, so the setup mode
+ * runs instead of everything else.
  */
 #include "esp_err.h"
 #include "esp_log.h"
@@ -21,9 +22,15 @@
 #include "http.h"
 #include "logudp.h"
 #include "logring.h"
+#include "setup.h"
 #include "wifi.h"
 
 static const char *TAG = "dongle";
+
+/* Enough attempts that a router that is still booting is not mistaken for
+ * wrong credentials, few enough that a typo does not waste minutes. */
+#define JOIN_ATTEMPTS 3
+#define JOIN_TIMEOUT_MS 20000
 
 void app_main(void) {
     esp_err_t err = nvs_flash_init();
@@ -38,16 +45,39 @@ void app_main(void) {
 
     logring_start();
 
+    /* Nothing set up yet: no network to join, so hand the USB port to the
+     * setup adapter and let the host open http://192.168.4.1/. */
+    if (!config_has_wifi(&cfg)) {
+        setup_run(&cfg);
+        return;
+    }
+
     console_bind(&cfg);
     console_start();
 
     ESP_LOGI(TAG, "waiting for Wi-Fi");
-    ESP_ERROR_CHECK(dongle_wifi_connect());
+    for (int attempt = 0; attempt < JOIN_ATTEMPTS; attempt++) {
+        if (wifi_connect(cfg.ssid, cfg.pass, JOIN_TIMEOUT_MS) == ESP_OK) {
+            break;
+        }
+        ESP_LOGW(TAG, "cannot join %s (attempt %d of %d)", cfg.ssid, attempt + 1,
+                 JOIN_ATTEMPTS);
+    }
+
+    /* Saved credentials that do not work would otherwise leave the board
+     * silent forever. Give the port to the setup adapter instead. */
+    if (!wifi_connected()) {
+        ESP_LOGE(TAG, "no Wi-Fi: falling back to setup mode");
+        console_stop();
+        setup_run(&cfg);
+        return;
+    }
+
     logudp_start(3333);
 
     esp_netif_ip_info_t ip;
     if (esp_netif_get_ip_info(esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"), &ip) == ESP_OK) {
-        ESP_LOGI(TAG, "control API at http://" IPSTR "/status", IP2STR(&ip.ip));
+        ESP_LOGI(TAG, "control API at http://" IPSTR "/", IP2STR(&ip.ip));
     }
 
     /* The control API is useful but not essential; a failure here must not

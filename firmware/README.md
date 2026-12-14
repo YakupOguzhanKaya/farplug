@@ -106,22 +106,44 @@ enough.
 cd dongle
 . $IDF_PATH/export.sh
 idf.py set-target esp32s3
-idf.py menuconfig      # farplug dongle -> Wi-Fi, default server and device
+idf.py menuconfig      # farplug dongle -> default server and device
 idf.py build flash monitor
 ```
 
-Wireless control, no reflash:
+### Setup, without a terminal or an IP
+
+A board with no Wi-Fi saved comes up as a **USB network adapter** instead of a
+mirrored device. The host gets an address from a DHCP server on the board (no
+hotspot, no router, nothing to look up) and the page is at:
+
+    http://192.168.4.1/
+
+Pick the network from the scan list, type the password, save. The board stores
+it in NVS and reboots into normal mode. `forget` on the same page erases it and
+returns to setup mode, which is the way back in if the network changed. On this
+board the USB network card appears as `usb0` on Linux and "Espressif Device" /
+NCM on macOS.
+
+Wi-Fi lives in NVS and wins over `farplug dongle -> Wi-Fi` in menuconfig, which
+is only a first-boot default. Set it empty to ship a board that asks to be set
+up. If the saved credentials stop working, the dongle tries for a minute and
+then falls back to setup mode on its own rather than going silent.
+
+### Control over Wi-Fi
 
 ```sh
 curl http://<dongle>/status
 curl -X POST 'http://<dongle>/config?server=192.168.2.144&device=printer'
-curl http://<dongle>/attach      # present the device to this host
-curl http://<dongle>/detach      # take it away again; the server frees it
+curl http://<dongle>/attach          # present the device to this host
+curl http://<dongle>/detach          # take it away again; the server frees it
+curl http://<dongle>/scan            # nearby networks, as JSON
+curl -X POST 'http://<dongle>/wifi?ssid=...&pass=...'   # save and reboot
+curl -X POST http://<dongle>/wifi-forget                # erase, back to setup
 ```
 
-Open `http://<dongle>/` in a browser for the same controls as a page: server and
-device fields, and attach/detach buttons. It is served from static strings in
-`http.c`, so it costs no RAM beyond the response.
+Open `http://<dongle>/` in a browser for the same controls as a page: Wi-Fi
+network and password, server and device fields, attach/detach, forget. It is
+served from static strings in `http.c`, so it costs no RAM beyond the response.
 
 `GET /log` returns the last few kilobytes of log, which is the only way to read
 it once the mirrored device owns the USB port. The console and the gadget are

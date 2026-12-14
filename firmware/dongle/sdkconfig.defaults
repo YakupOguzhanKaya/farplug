@@ -2,7 +2,6 @@
 # a single USB-C port that is the USB device once this firmware owns it.
 CONFIG_IDF_TARGET="esp32s3"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
-CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
 
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_QUAD=y
@@ -15,3 +14,12 @@ CONFIG_TINYUSB_CDC_COUNT=1
 
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 CONFIG_LWIP_MAX_SOCKETS=8
+
+# Setup mode: with no Wi-Fi configured the dongle is a USB network adapter, so
+# the host can open the page and provision it without joining anything.
+CONFIG_TINYUSB_NET_MODE_NCM=y
+
+# A panic has to be readable when the USB port is busy being a gadget.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y

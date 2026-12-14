@@ -30,7 +30,9 @@ static rmt_symbol_word_t ws_bit(bool one) {
 
 static void ws_send(rmt_channel_handle_t tx, rmt_encoder_handle_t enc, uint8_t r, uint8_t g,
                     uint8_t b) {
-    const uint8_t bytes[3] = {g, r, b}; /* WS2812 takes green first */
+    /* This strip takes red first. The usual WS2812 order is green first, and
+     * getting it wrong is not a subtle colour shift: red arrives as green. */
+    const uint8_t bytes[3] = {r, g, b};
     rmt_symbol_word_t frame[3 * 8 + 1];
     size_t n = 0;
     for (int i = 0; i < 3; i++) {

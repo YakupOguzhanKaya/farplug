@@ -12,6 +12,7 @@
 
 #include "bridge.h"
 #include "config.h"
+#include "download.h"
 
 #include <stdarg.h>
 
@@ -53,6 +54,7 @@ static void help(void) {
               "  status          what this dongle is set to\r\n"
               "  attach          present the device to this host\r\n"
               "  detach          take it away again, keep the session closed\r\n"
+              "  download        reboot into the ROM bootloader, for flashing\r\n"
               "  help\r\n\r\n");
 }
 
@@ -101,6 +103,12 @@ static void handle_line(char *line) {
     if (strcmp(line, "detach") == 0) {
         bridge_detach();
         write_str("detaching\r\n");
+        return;
+    }
+    if (strcmp(line, "download") == 0) {
+        write_str("entering download mode\r\n");
+        vTaskDelay(pdMS_TO_TICKS(300));
+        dongle_enter_download();
         return;
     }
     if (strcmp(line, "help") == 0) {

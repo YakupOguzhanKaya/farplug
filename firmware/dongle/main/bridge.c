@@ -53,9 +53,10 @@ void bridge_detach(void) {
 /* Parks until someone asks for the device again. The session is already gone,
  * so the server's device is free and the console has the USB port back. */
 static void bridge_wait_detached(void) {
-    ESP_LOGI(TAG, "detached; waiting for attach (console: attach, HTTP: GET /attach)");
-    unsigned gen = config_generation();
-    while (s_detach_wanted && !s_attach_wanted && config_generation() == gen) {
+    ESP_LOGI(TAG, "waiting for attach (console: attach, HTTP: GET /attach)");
+    /* A config change does not wake this up: saving is not presenting, and the
+     * new server or device is picked up when attach actually asks for it. */
+    while (!s_attach_wanted) {
         vTaskDelay(pdMS_TO_TICKS(200));
     }
     s_detach_wanted = false;
@@ -271,6 +272,11 @@ static void bridge_task(void *arg) {
             while (cfg->server[0] == 0 && !s_detach_wanted && config_generation() == gen) {
                 vTaskDelay(pdMS_TO_TICKS(500));
             }
+            if (cfg->server[0] != 0) {
+                /* One was just entered: that is configuring, not presenting. */
+                s_detach_wanted = true;
+                s_attach_wanted = false;
+            }
             continue;
         }
 
@@ -367,7 +373,9 @@ static void bridge_task(void *arg) {
             vTaskDelay(pdMS_TO_TICKS(3000));
             continue;
         }
-        /* Only now: the gadget has taken over the mirror's hooks. */
+        /* Only now: the gadget has taken over the mirror's hooks. The request
+         * has been served, so it must not stay armed for the next round. */
+        s_attach_wanted = false;
         xTaskCreate(reader_task, "usbip_rx", 4096, NULL, 5, NULL);
         http_set_attached(true);
 
@@ -381,7 +389,12 @@ static void bridge_task(void *arg) {
         } else if (s_detach_wanted) {
             ESP_LOGI(TAG, "detaching %s", cfg->busid);
         } else {
-            ESP_LOGI(TAG, "reconfiguring");
+            /* Saved, not presented: stay detached until someone attaches. */
+            ESP_LOGI(TAG, "config changed; waiting for attach");
+            s_detach_wanted = true;
+            /* A pending attach request died with the old config; otherwise it
+             * would fire here and the save would look like it attached. */
+            s_attach_wanted = false;
         }
         http_set_attached(false);
         gadget_uninstall();

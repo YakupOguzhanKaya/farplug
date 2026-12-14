@@ -12,6 +12,7 @@
 #include "freertos/task.h"
 
 #include "bridge.h"
+#include "download.h"
 #include "logring.h"
 #include "wifi.h"
 
@@ -262,6 +263,15 @@ static esp_err_t forget_handler(httpd_req_t *req) {
     return httpd_resp_sendstr(req, "wifi forgotten; rebooting into setup\n");
 }
 
+/* Reboots into the ROM bootloader so a flash needs no button presses. */
+static esp_err_t download_handler(httpd_req_t *req) {
+    httpd_resp_sendstr(req, "entering download mode\n");
+    /* The reply has to be on the wire before the chip stops running. */
+    vTaskDelay(pdMS_TO_TICKS(300));
+    dongle_enter_download();
+    return ESP_OK;
+}
+
 /* A page for the same things, for when curl is not at hand. It holds no state
  * of its own: everything it shows comes from /status, and every button is one
  * of the endpoints above. */
@@ -302,7 +312,7 @@ static const char s_page[] =
     "<input id=server name=server placeholder=farplug.local autocomplete=off spellcheck=false>\n"
     "<label for=device>device</label>\n"
     "<input id=device name=device placeholder='empty = the only one exported' autocomplete=off spellcheck=false>\n"
-    "<div class=row><button type=submit>save</button><button type=button id=go>attach</button><button type=button id=stop>detach</button><button type=button id=clear>clear</button></div>\n"
+    "<div class=row><button type=submit>save</button><button type=button id=go>attach</button><button type=button id=stop>detach</button><button type=button id=clear>clear</button><button type=button id=flash>flash mode</button></div>\n"
     "</form>\n"
     "<pre id=log></pre>\n"
     "<script>\n"
@@ -321,6 +331,8 @@ static const char s_page[] =
     "  q('server').value=s.server; q('device').value=s.busid;\n"
     "  q('net').dataset.cur=s.ssid;\n"
     "  if(!q('net').options.length || q('net').selectedIndex<0){ q('net').innerHTML='<option>'+s.ssid+'</option>'; q('net').value=s.ssid; }\n"
+    "  const none=!s.server;\n"
+    "  q('go').hidden=q('stop').hidden=q('clear').hidden=none||s.setup;\n"
     "  q('go').disabled=q('stop').disabled=s.setup;\n"
     "  q('state').textContent=s.setup\n"
     "    ? (s.ssid?'joined '+s.ssid+'; not attached yet':'setup mode: pick a wifi network below')\n"
@@ -343,6 +355,7 @@ static const char s_page[] =
     "q('go').onclick=()=>{fetch('/attach').then(r=>{if(!r.ok)q('state').textContent='save wifi first: attach needs the network'});setTimeout(show,2500);};\n"
     "q('stop').onclick=()=>{fetch('/detach');setTimeout(show,800);};\n"
     "q('clear').onclick=async()=>{q('state').textContent='clearing';await post('/config','server=&device=');setTimeout(show,2000);};\n"
+    "q('flash').onclick=()=>{if(confirm('reboot into the ROM bootloader, for flashing over USB?')){q('state').textContent='restarting into download mode';post('/download','');}};\n"
     "fetch('/log').then(r=>r.text()).then(t=>{q('log').textContent=t;});\n"
     "show();\n"
     "</script>\n"
@@ -413,6 +426,11 @@ esp_err_t http_start(dongle_config_t *cfg) {
         .method = HTTP_POST,
         .handler = forget_handler,
     };
+    httpd_uri_t download = {
+        .uri = "/download",
+        .method = HTTP_POST,
+        .handler = download_handler,
+    };
     httpd_uri_t page = {
         .uri = "/",
         .method = HTTP_GET,
@@ -426,6 +444,7 @@ esp_err_t http_start(dongle_config_t *cfg) {
     httpd_register_uri_handler(server, &scan);
     httpd_register_uri_handler(server, &setwifi);
     httpd_register_uri_handler(server, &forget);
+    httpd_register_uri_handler(server, &download);
     httpd_register_uri_handler(server, &page);
     ESP_LOGI(TAG, "control API on port %d", config.server_port);
     return ESP_OK;

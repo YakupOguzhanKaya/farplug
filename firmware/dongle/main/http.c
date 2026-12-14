@@ -367,7 +367,7 @@ static const char s_page[] =
     "<label for=device>device</label>\n"
     "<input id=device name=device placeholder='empty = the only one exported' autocomplete=off spellcheck=false>\n"
     "<label for=led>status led brightness (%)</label>\n"
-    "<input id=led name=led type=number min=0 max=100 step=5>\n"
+    "<input id=led name=led type=number min=0 max=100 step=1>\n"
     "<div class=row><button type=submit>save</button><button type=button id=go>attach</button><button type=button id=stop>detach</button><button type=button id=clear>clear</button><button type=button id=flash>flash mode</button></div>\n"
     "</form>\n"
     "<pre id=log></pre>\n"

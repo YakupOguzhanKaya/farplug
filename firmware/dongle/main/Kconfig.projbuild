@@ -20,11 +20,11 @@ menu "farplug dongle"
 
     config DONGLE_LED_GPIO
         int "Status LED pin (WS2812), -1 for none"
-        default 21
+        default 48
         help
             The board's addressable status LED. It differs between Super Mini
             clones and is not always where the vendor claims, so -1 disables it
-            and /blackout can find the real one.
+            and GET /led?gpio=N&rgb=hex can find the real one.
 
     config DONGLE_LED_BRIGHTNESS
         int "Status LED brightness, percent"

@@ -168,14 +168,28 @@ static esp_err_t log_handler(httpd_req_t *req) {
     return httpd_resp_send(req, buf, n);
 }
 
+/* Presenting a device needs a server to reach, and in setup mode there is no
+ * network at all: the bridge task has not even started. Saying so beats
+ * setting a flag nobody reads. */
+static esp_err_t no_setup(httpd_req_t *req) {
+    httpd_resp_set_status(req, "409 Conflict");
+    return httpd_resp_sendstr(req, "save wifi first: attach needs the network\n");
+}
+
 /* Presents the mirrored device to this host. */
 static esp_err_t attach_handler(httpd_req_t *req) {
+    if (s_setup) {
+        return no_setup(req);
+    }
     bridge_attach();
     return httpd_resp_sendstr(req, "attaching\n");
 }
 
 /* Removes the mirrored device from this host. */
 static esp_err_t detach_handler(httpd_req_t *req) {
+    if (s_setup) {
+        return no_setup(req);
+    }
     bridge_detach();
     return httpd_resp_sendstr(req, "detaching\n");
 }
@@ -307,6 +321,7 @@ static const char s_page[] =
     "  q('server').value=s.server; q('device').value=s.busid;\n"
     "  q('net').dataset.cur=s.ssid;\n"
     "  if(!q('net').options.length || q('net').selectedIndex<0){ q('net').innerHTML='<option>'+s.ssid+'</option>'; q('net').value=s.ssid; }\n"
+    "  q('go').disabled=q('stop').disabled=s.setup;\n"
     "  q('state').textContent=s.setup\n"
     "    ? (s.ssid?'joined '+s.ssid+'; not attached yet':'setup mode: pick a wifi network below')\n"
     "    : !s.server ? 'nothing configured: set a server below'\n"
@@ -325,7 +340,7 @@ static const char s_page[] =
     "};\n"
     "q('forget').onclick=async()=>{q('state').textContent='wifi forgotten, the board will restart in setup mode';await post('/wifi-forget','');};\n"
     "q('cfg').onsubmit=async e=>{e.preventDefault();q('state').textContent='saving';await post('/config',new URLSearchParams(new FormData(e.target)).toString());setTimeout(show,1500);};\n"
-    "q('go').onclick=()=>{fetch('/attach');setTimeout(show,2500);};\n"
+    "q('go').onclick=()=>{fetch('/attach').then(r=>{if(!r.ok)q('state').textContent='save wifi first: attach needs the network'});setTimeout(show,2500);};\n"
     "q('stop').onclick=()=>{fetch('/detach');setTimeout(show,800);};\n"
     "q('clear').onclick=async()=>{q('state').textContent='clearing';await post('/config','server=&device=');setTimeout(show,2000);};\n"
     "fetch('/log').then(r=>r.text()).then(t=>{q('log').textContent=t;});\n"

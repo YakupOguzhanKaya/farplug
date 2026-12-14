@@ -29,9 +29,9 @@ menu "farplug dongle"
     config DONGLE_LED_BRIGHTNESS
         int "Status LED brightness, percent"
         range 0 100
-        default 8
+        default 4
         help
-            Full brightness on a WS2812 is blinding at arm's length; 8 percent
+            Full brightness on a WS2812 is blinding at arm's length; 4 percent
             is a soft glow that is still readable in daylight. 0 keeps it dark.
 
     config DONGLE_BUSID

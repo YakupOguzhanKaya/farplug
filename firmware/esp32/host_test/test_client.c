@@ -214,11 +214,26 @@ int main(int argc, char **argv) {
     memset(req, 0, sizeof(req));
     usbip_put_op_header(req, OP_REQ_INFO, 0);
     write_full(fd, req, USBIP_OP_HEADER_LEN);
-    read_full(fd, info, USBIP_OP_HEADER_LEN + 4);
+    /* Every length here comes from the wire, so none of it may be trusted:
+     * a server that closes early used to leave `info` uninitialised and the
+     * reply length arbitrary, which then indexed a wild address. */
+    if (read_full(fd, info, USBIP_OP_HEADER_LEN + 4) != 0) {
+        fprintf(stderr, "server closed during the info request\n");
+        close(fd);
+        return 1;
+    }
     CHECK(usbip_op_code(info) == OP_REP_INFO);
     uint32_t info_len = usbip_get_u32(info + USBIP_OP_HEADER_LEN);
-    CHECK(info_len > 0 && info_len < sizeof(info) - USBIP_OP_HEADER_LEN - 4);
-    read_full(fd, info + USBIP_OP_HEADER_LEN + 4, info_len);
+    if (info_len == 0 || info_len > sizeof(info) - USBIP_OP_HEADER_LEN - 8) {
+        fprintf(stderr, "info reply of %u bytes does not fit\n", info_len);
+        close(fd);
+        return 1;
+    }
+    if (read_full(fd, info + USBIP_OP_HEADER_LEN + 4, info_len) != 0) {
+        fprintf(stderr, "info reply ended early\n");
+        close(fd);
+        return 1;
+    }
     info[USBIP_OP_HEADER_LEN + 4 + info_len] = 0;
     if (expect_absent) {
         CHECK(strstr((char *)info + USBIP_OP_HEADER_LEN + 4, "\"devices\":[]") != NULL);

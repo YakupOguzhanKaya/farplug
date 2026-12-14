@@ -26,6 +26,3 @@ void led_init(uint8_t percent);
 void led_state(dongle_led_t state);
 void led_brightness(uint8_t percent);
 
-/* Sends one frame to an arbitrary pin, for finding which one a board's LED is
- * on. Returns false when the pin could not be driven. */
-bool led_send(int gpio, uint8_t r, uint8_t g, uint8_t b);

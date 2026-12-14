@@ -1,5 +1,6 @@
 #include "led.h"
 
+#include "driver/gpio.h"
 #include "driver/rmt_encoder.h"
 #include "driver/rmt_tx.h"
 #include "esp_log.h"
@@ -59,47 +60,12 @@ static void ws_send(rmt_channel_handle_t tx, rmt_encoder_handle_t enc, uint8_t r
             break;
         }
         if (rmt_tx_wait_all_done(tx, 20) != ESP_OK) {
-            ESP_LOGW("led", "gpio: frame did not finish");
             break;
         }
     }
 }
 
-bool led_send(int gpio, uint8_t r, uint8_t g, uint8_t b) {
-    if (gpio < 0 || gpio > 48) {
-        return false;
-    }
-    rmt_channel_handle_t tx = NULL;
-    rmt_tx_channel_config_t cfg = {
-        .gpio_num = gpio,
-        .clk_src = RMT_CLK_SRC_DEFAULT,
-        .resolution_hz = RES_HZ,
-        .mem_block_symbols = 48,
-        .trans_queue_depth = 1,
-    };
-    if (rmt_new_tx_channel(&cfg, &tx) != ESP_OK) {
-        ESP_LOGW("led", "gpio %d: no channel", gpio);
-        return false;
-    }
-    rmt_encoder_handle_t enc = NULL;
-    rmt_copy_encoder_config_t enc_cfg;
-    if (rmt_new_copy_encoder(&enc_cfg, &enc) != ESP_OK || rmt_enable(tx) != ESP_OK) {
-        rmt_del_channel(tx);
-        ESP_LOGW("led", "gpio %d: encoder refused", gpio);
-        return false;
-    }
-    ws_send(tx, enc, r, g, b);
-    rmt_disable(tx);
-    rmt_del_encoder(enc);
-    rmt_del_channel(tx);
-    return true;
-}
-
-/* A frame is only sent when the colour changes, so a steady state costs
- * nothing; the animation changes it every tick. */
-static void led_task(void *arg) {
-    rmt_channel_handle_t tx = NULL;
-    rmt_encoder_handle_t enc = NULL;
+static bool open(rmt_channel_handle_t *tx, rmt_encoder_handle_t *enc) {
     rmt_tx_channel_config_t cfg = {
         .gpio_num = PIN,
         .clk_src = RMT_CLK_SRC_DEFAULT,
@@ -108,18 +74,52 @@ static void led_task(void *arg) {
         .trans_queue_depth = 1,
     };
     rmt_copy_encoder_config_t enc_cfg; /* the config type is empty */
-    if (rmt_new_tx_channel(&cfg, &tx) != ESP_OK || rmt_new_copy_encoder(&enc_cfg, &enc) != ESP_OK ||
-        rmt_enable(tx) != ESP_OK) {
-        ESP_LOGE("led", "cannot drive gpio %d, the LED stays dark", PIN);
-        vTaskDelete(NULL);
-        return;
+    if (rmt_new_tx_channel(&cfg, tx) != ESP_OK) {
+        return false;
     }
+    if (rmt_new_copy_encoder(&enc_cfg, enc) != ESP_OK || rmt_enable(*tx) != ESP_OK) {
+        rmt_del_channel(*tx);
+        *tx = NULL;
+        return false;
+    }
+    return true;
+}
 
+/* Gives the pin back. Necessary: while the channel exists the pin is driven,
+ * and on this board driving it changes a second indicator that the board had
+ * all by itself before this firmware ever touched the pin. */
+static void release(rmt_channel_handle_t *tx, rmt_encoder_handle_t *enc) {
+    rmt_disable(*tx);
+    rmt_del_encoder(*enc);
+    rmt_del_channel(*tx);
+    *tx = NULL;
+    *enc = NULL;
+    gpio_reset_pin(PIN);
+}
+
+static void led_task(void *arg) {
+    rmt_channel_handle_t tx = NULL;
+    rmt_encoder_handle_t enc = NULL;
     uint32_t last = 0xffffffffu;
-    for (;;) {
-        dongle_led_t state = s_state;
-        int pct = s_percent;
 
+    for (;;) {
+        int pct = s_percent;
+        if (pct == 0) {
+            if (tx != NULL) {
+                release(&tx, &enc);
+                last = 0xffffffffu; /* a colour set later must be sent again */
+            }
+            vTaskDelay(pdMS_TO_TICKS(TICK_MS));
+            continue;
+        }
+        if (tx == NULL && !open(&tx, &enc)) {
+            ESP_LOGE("led", "cannot drive gpio %d; leaving it alone", PIN);
+            s_percent = 0;
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
+
+        dongle_led_t state = s_state;
         int r = 0, g = 0, b = 0;
         switch (state) {
         case DONGLE_LED_SETUP:
@@ -143,11 +143,11 @@ static void led_task(void *arg) {
         if (state == DONGLE_LED_SETUP || state == DONGLE_LED_CONNECTING) {
             int phase = (int)((esp_timer_get_time() / 1000) % PULSE_MS);
             int up = phase < PULSE_MS / 2 ? phase : PULSE_MS - phase;
-            /* Never down to nothing: a dim LED breathing to 1% looks broken. */
             pct = pct * (30 + (up * 70) / (PULSE_MS / 2)) / 100;
         }
 
-        uint32_t packed = ((uint32_t)pct << 24) | (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
+        uint32_t packed =
+            ((uint32_t)pct << 24) | (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
         if (packed != last) {
             last = packed;
             ws_send(tx, enc, (uint8_t)(r * pct / 100), (uint8_t)(g * pct / 100),

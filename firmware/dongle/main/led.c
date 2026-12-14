@@ -19,9 +19,9 @@ static volatile dongle_led_t s_previous = DONGLE_LED_OFF;
 static volatile int64_t s_changed_us;
 static volatile uint8_t s_percent = CONFIG_DONGLE_LED_BRIGHTNESS;
 
-/* A connection that takes a second is not worth announcing: the attach would
- * flash blue and turn green before anyone could read it. */
-#define CONNECTING_GRACE_US 700000
+/* A connection that takes a second or two is not worth announcing: the attach
+ * would flash blue and turn green before anyone could read it. */
+#define CONNECTING_GRACE_US 2500000
 
 /* One WS2812 bit is 1.25 us of high-then-low. A 1 is long high, short low; a
  * 0 the other way round. Durations are in 0.1 us ticks. */

@@ -52,6 +52,7 @@ static void help(void) {
               "  device <busid>  device to attach, empty for the only one\r\n"
               "  status          what this dongle is set to\r\n"
               "  attach          present the device to this host\r\n"
+              "  detach          take it away again, keep the session closed\r\n"
               "  help\r\n\r\n");
 }
 
@@ -95,6 +96,11 @@ static void handle_line(char *line) {
     if (strcmp(line, "attach") == 0) {
         bridge_attach();
         write_str("attaching\r\n");
+        return;
+    }
+    if (strcmp(line, "detach") == 0) {
+        bridge_detach();
+        write_str("detaching\r\n");
         return;
     }
     if (strcmp(line, "help") == 0) {
@@ -172,6 +178,10 @@ void console_stop(void) {
         return;
     }
     s_running = false;
+    /* The ACM object outlives the driver: leaving it initialized makes the
+     * next console_start fail with ESP_ERR_INVALID_STATE, which is exactly
+     * when the console is needed most (after a detach). */
+    tinyusb_cdcacm_deinit(TINYUSB_CDC_ACM_0);
     tinyusb_driver_uninstall();
     ESP_LOGI(TAG, "console released for the gadget");
 }

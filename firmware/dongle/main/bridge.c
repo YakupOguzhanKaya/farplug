@@ -38,9 +38,28 @@ static volatile bool s_link_dead;
 #define HOLD_ATTACH 0
 
 static volatile bool s_attach_wanted;
+static volatile bool s_detach_wanted;
 
 void bridge_attach(void) {
+    s_detach_wanted = false;
     s_attach_wanted = true;
+}
+
+void bridge_detach(void) {
+    s_attach_wanted = false;
+    s_detach_wanted = true;
+}
+
+/* Parks until someone asks for the device again. The session is already gone,
+ * so the server's device is free and the console has the USB port back. */
+static void bridge_wait_detached(void) {
+    ESP_LOGI(TAG, "detached; waiting for attach (console: attach, HTTP: GET /attach)");
+    unsigned gen = config_generation();
+    while (s_detach_wanted && !s_attach_wanted && config_generation() == gen) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    s_detach_wanted = false;
+    s_attach_wanted = false;
 }
 
 static void io_lock(void *ctx) {
@@ -237,6 +256,11 @@ static void bridge_task(void *arg) {
     dongle_config_t *cfg = arg;
 
     for (;;) {
+        if (s_detach_wanted) {
+            bridge_wait_detached();
+            continue;
+        }
+
         unsigned gen = config_generation();
 
         int fd = dial(cfg->server, USBIP_DEFAULT_PORT);
@@ -306,13 +330,19 @@ static void bridge_task(void *arg) {
 
         if (HOLD_ATTACH && !s_attach_wanted) {
             ESP_LOGW(TAG, "descriptors ready; waiting for attach (console: attach, HTTP: GET /attach)");
-            while (!s_attach_wanted && config_generation() == gen) {
+            while (!s_attach_wanted && !s_detach_wanted && config_generation() == gen) {
                 vTaskDelay(pdMS_TO_TICKS(500));
             }
-            if (config_generation() != gen) {
+            s_attach_wanted = false;
+            if (s_detach_wanted || config_generation() != gen) {
                 close(fd);
                 continue;
             }
+        }
+
+        if (s_detach_wanted) {
+            close(fd);
+            continue;
         }
 
         console_stop();
@@ -330,12 +360,15 @@ static void bridge_task(void *arg) {
         xTaskCreate(reader_task, "usbip_rx", 4096, NULL, 5, NULL);
         http_set_attached(true);
 
-        /* Hold the session until the config changes or the link dies. */
-        while (config_generation() == gen && !s_link_dead) {
+        /* Hold the session until the config changes, the link dies, or someone
+         * detaches. */
+        while (config_generation() == gen && !s_link_dead && !s_detach_wanted) {
             vTaskDelay(pdMS_TO_TICKS(500));
         }
         if (s_link_dead) {
             ESP_LOGW(TAG, "lost %s, reconnecting", cfg->server);
+        } else if (s_detach_wanted) {
+            ESP_LOGI(TAG, "detaching %s", cfg->busid);
         } else {
             ESP_LOGI(TAG, "reconfiguring");
         }

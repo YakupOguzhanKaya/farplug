@@ -115,14 +115,22 @@ Wireless control, no reflash:
 ```sh
 curl http://<dongle>/status
 curl -X POST 'http://<dongle>/config?server=192.168.2.144&device=printer'
+curl http://<dongle>/attach      # present the device to this host
+curl http://<dongle>/detach      # take it away again; the server frees it
 ```
+
+Open `http://<dongle>/` in a browser for the same controls as a page: server and
+device fields, and attach/detach buttons. It is served from static strings in
+`http.c`, so it costs no RAM beyond the response.
 
 `GET /log` returns the last few kilobytes of log, which is the only way to read
 it once the mirrored device owns the USB port. The console and the gadget are
 the same port on a single-port board: while `HOLD_ATTACH` in `bridge.c` is 1 the
 bridge reads the descriptors and then waits, so `attach` on the console (or
 `GET /attach`) is what finally presents the device — that is how a gadget that
-fails to enumerate is debugged without going blind.
+fails to enumerate is debugged without going blind. `detach` uninstalls the
+gadget and ends the session, and the bridge waits for the next `attach`;
+changing the config does the same thing and then attaches the new device.
 
 A panic is written to the `coredump` partition, so it can be read back with no
 console at all:

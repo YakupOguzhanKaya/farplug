@@ -12,3 +12,7 @@ void bridge_start(dongle_config_t *cfg);
 
 /* Installs the gadget now instead of on the bridge's own schedule. */
 void bridge_attach(void);
+
+/* Removes the gadget from the host and ends the session, then waits. The
+ * server frees the device while this dongle is detached. */
+void bridge_detach(void);

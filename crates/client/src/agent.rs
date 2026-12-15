@@ -8,6 +8,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -167,6 +169,11 @@ fn serve(agent: &Agent, sock: &mut (impl Read + Write), token: &str, allowed: Re
         Request::Exports { server } => {
             let _ = ipc::write_exports(sock, exports(&server));
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Request::Discover { timeout_secs } => {
+            let found = crate::discover::browse(Duration::from_secs(timeout_secs));
+            let _ = ipc::write_discovered(sock, found);
+        }
         #[cfg(unix)]
         Request::InputEvents => {
             for e in crate::inputbus::subscribe() {
@@ -239,6 +246,8 @@ impl Agent {
             Request::Exports { .. } | Request::InputEvents => {
                 bail!("not supported here")
             }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Request::Discover { .. } => bail!("not supported here"),
             Request::AddServer { server } => {
                 let s = Server::parse(&server)?.to_string();
                 if !inner.servers.contains(&s) {

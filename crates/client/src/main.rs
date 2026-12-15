@@ -100,9 +100,9 @@ fn main() -> Result<()> {
     };
     match cli.cmd {
         Cmd::List => list(&server()?),
-        #[cfg(target_os = "linux")]
-        Cmd::Discover { timeout } => discover_servers(Duration::from_secs(timeout)),
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Cmd::Discover { timeout } => discover_servers(&paths, Duration::from_secs(timeout)),
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         Cmd::Discover { .. } => bail!("service discovery is not implemented on this platform yet"),
         Cmd::Attach {
             devices,
@@ -238,9 +238,9 @@ fn list(server: &Server) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn discover_servers(timeout: Duration) -> Result<()> {
-    let found = farplug::discover::browse(timeout)?;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn discover_servers(paths: &Paths, timeout: Duration) -> Result<()> {
+    let found = farplug::discover::find(paths, timeout)?;
     if found.is_empty() {
         println!(
             "no farplug servers answered in {}s; is farplugd running on this network?",

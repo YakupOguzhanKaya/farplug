@@ -10,11 +10,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use mdns_sd::{ServiceDaemon, ServiceEvent};
+use serde::{Deserialize, Serialize};
+
+use crate::paths::Paths;
 
 pub const SERVICE_TYPE: &str = "_farplug._tcp.local.";
 
 /// A server found on the network.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Found {
     /// The instance name the server announced, usually its hostname.
     pub name: String,
@@ -29,6 +32,17 @@ impl Found {
     /// `host:port`, ready for `--server` or the agent.
     pub fn address(&self) -> String {
         format!("{}:{}", self.host.trim_end_matches('.'), self.port)
+    }
+}
+
+/// The servers on the local network, for the CLI and GUI. macOS lets only
+/// programs it has granted Local Network access reach the LAN, and the root
+/// agent is exempt, so ask the agent there.
+pub fn find(paths: &Paths, timeout: Duration) -> Result<Vec<Found>> {
+    if cfg!(target_os = "macos") {
+        crate::ipc::discover(paths, timeout)
+    } else {
+        browse(timeout)
     }
 }
 

@@ -26,7 +26,7 @@ pub struct Model {
     /// Per server: labels and usage; missing for servers older than 0.3.2.
     pub info: BTreeMap<String, ServerInfo>,
     /// Servers announcing themselves on the local network.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub discovered: Vec<farplug::discover::Found>,
     /// The state each device was in on the previous poll, to notice changes
     /// worth telling the user about.
@@ -306,11 +306,12 @@ pub fn spawn(
         }
     });
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let (m, r) = (model.clone(), repaint.clone());
+        let paths = paths.clone();
         thread::spawn(move || loop {
-            match farplug::discover::browse(Duration::from_secs(5)) {
+            match farplug::discover::find(&paths, Duration::from_secs(5)) {
                 Ok(found) => {
                     let changed = {
                         let mut m = m.lock().unwrap();

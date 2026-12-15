@@ -138,7 +138,6 @@ impl eframe::App for Window {
                     self.new_server.clear();
                 }
             });
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             self.discovered_servers(ui, &m);
             ui.separator();
 
@@ -221,7 +220,6 @@ impl Window {
     }
 
     /// Servers announcing themselves over mDNS that are not added yet.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn discovered_servers(&mut self, ui: &mut egui::Ui, m: &Model) {
         let known = m.servers();
         let new: Vec<&farplug::discover::Found> = m

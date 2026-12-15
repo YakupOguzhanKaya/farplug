@@ -121,7 +121,7 @@ disconnects and re-attaches them after a reboot, until you detach them.
 <sub>`list` → `attach` → `status`, for real.</sub>
 
 ```sh
-farplug discover                   # servers announcing themselves over mDNS (Linux, macOS)
+farplug discover                   # servers announcing themselves over mDNS
 farplug --server usbgw.local list
 farplug --server usbgw.local attach zigbee
 farplug status                     # what the agent keeps attached

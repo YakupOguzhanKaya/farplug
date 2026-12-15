@@ -67,7 +67,6 @@ pub enum Request {
     },
     /// farplug servers announcing themselves, browsed for by the agent for
     /// the same reason as `Exports`.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Discover {
         timeout_secs: u64,
     },
@@ -224,7 +223,6 @@ struct Envelope {
 enum Reply {
     Ok(Status),
     Exports(Exports),
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Discovered(Vec<crate::discover::Found>),
     Error(String),
 }
@@ -253,7 +251,6 @@ pub fn exports(paths: &Paths, server: &str) -> Result<Exports> {
 }
 
 /// Servers the agent hears from within `timeout`.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn discover(paths: &Paths, timeout: Duration) -> Result<Vec<crate::discover::Found>> {
     let (sock, token) = connect(paths)?;
     sock.set_read_timeout(Some(timeout.saturating_add(TIMEOUT)))?;
@@ -365,7 +362,6 @@ pub fn write_exports(sock: &mut impl Write, result: Result<Exports>) -> Result<(
     write_line(sock, &reply)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn write_discovered(
     sock: &mut impl Write,
     result: Result<Vec<crate::discover::Found>>,

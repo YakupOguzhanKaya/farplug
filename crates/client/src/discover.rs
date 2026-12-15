@@ -35,14 +35,14 @@ impl Found {
     }
 }
 
-/// The servers on the local network, for the CLI and GUI. macOS lets only
-/// programs it has granted Local Network access reach the LAN, and the root
-/// agent is exempt, so ask the agent there.
+/// The servers on the local network, for the CLI and GUI. Off Linux the agent
+/// browses: macOS exempts it, as root, from the Local Network permission, and
+/// Windows Firewall asks about each program separately.
 pub fn find(paths: &Paths, timeout: Duration) -> Result<Vec<Found>> {
-    if cfg!(target_os = "macos") {
-        crate::ipc::discover(paths, timeout)
-    } else {
+    if cfg!(target_os = "linux") {
         browse(timeout)
+    } else {
+        crate::ipc::discover(paths, timeout)
     }
 }
 

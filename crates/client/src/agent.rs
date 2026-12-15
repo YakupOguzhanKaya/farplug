@@ -791,4 +791,17 @@ mod tests {
             .unwrap();
         assert!(s.aliases.is_empty());
     }
+
+    #[test]
+    fn the_agent_answers_discover() {
+        use crate::discover::testing::{announce, wait_for};
+
+        let (_dir, paths, backend) = setup();
+        listen(Arc::new(Agent::new(backend, &paths).unwrap()), &paths).unwrap();
+        let name = format!("farplug-agent-{}", std::process::id());
+        let _server = announce(&name, 4001, "9.8.7");
+        let f = wait_for(&name, || ipc::discover(&paths, Duration::from_secs(1)));
+        assert_eq!(f.address(), format!("{name}.local:4001"));
+        assert_eq!(f.version.as_deref(), Some("9.8.7"));
+    }
 }

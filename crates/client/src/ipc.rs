@@ -218,7 +218,7 @@ struct Envelope {
     request: Request,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Reply {
     Ok(Status),
@@ -421,5 +421,22 @@ mod tests {
         );
         let back: Envelope = serde_json::from_str(r#"{"token":"t","op":"status"}"#).unwrap();
         assert_eq!(back.request, Request::Status);
+    }
+
+    #[test]
+    fn discovered_servers_survive_the_wire() {
+        let found = vec![crate::discover::Found {
+            name: "garage".into(),
+            host: "garage.local.".into(),
+            addresses: vec!["10.0.0.2".parse().unwrap(), "fe80::1".parse().unwrap()],
+            port: 3240,
+            version: None,
+        }];
+        let mut line = Vec::new();
+        write_discovered(&mut line, Ok(found.clone())).unwrap();
+        match read_line(&mut line.as_slice()).unwrap() {
+            Reply::Discovered(back) => assert_eq!(back, found),
+            other => panic!("unexpected reply: {other:?}"),
+        }
     }
 }

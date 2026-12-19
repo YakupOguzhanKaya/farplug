@@ -23,7 +23,7 @@ static const char *TAG = "bridge";
 
 /* One session at a time, so the mirror the gadget drives can live here. */
 static usbip_mirror_t s_mirror;
-static uint8_t s_mirror_buf[512];
+static uint8_t s_mirror_buf[1024]; /* one SuperSpeed packet of the device */
 
 /* URBs are submitted from the gadget's worker and from the TinyUSB task, and
  * the reader updates the pending table; all of it under this lock. */

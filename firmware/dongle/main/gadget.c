@@ -29,6 +29,10 @@ static const char *TAG = "gadget";
 /* One remote URB: a whole high-speed packet, so a USB 2.0 device behind a
  * Linux server is never asked for less than it sends (that is an overflow). */
 #define CHUNK 512
+/* A read has to be at least as large as one packet of the device. SuperSpeed
+ * bulk endpoints send up to 1024 bytes in a packet, and asking for less than
+ * that makes the device overflow the buffer instead of answering. */
+#define IN_CHUNK 1024
 /* OUT URBs in flight per endpoint before the host is made to wait (NAK). */
 #define MAX_OUT_INFLIGHT 2
 /* Tag of a control transfer; endpoint transfers are tagged with their index. */
@@ -64,7 +68,7 @@ typedef struct {
     /* The UDC moves these with DMA, which wants a word boundary: a buffer two
      * bytes off makes every packet the host sends arrive two bytes late, and a
      * mass-storage command block then starts with a corrupt signature. */
-    uint8_t in_buf[CHUNK] __attribute__((aligned(4)));
+    uint8_t in_buf[IN_CHUNK] __attribute__((aligned(4)));
     bool retry;
     TickType_t retry_at;
     /* OUT: host packets gathered into one URB. */
@@ -155,7 +159,7 @@ static void on_complete(void *ctx, uint32_t tag, int32_t status, const uint8_t *
     if (is_in((int)tag)) {
         /* Safe without a lock: the buffer is only refilled by the one URB
          * outstanding, and only sent once this event is handled. */
-        size_t n = len < CHUNK ? len : CHUNK;
+        size_t n = len < IN_CHUNK ? len : IN_CHUNK;
         if (data != NULL && n > 0) {
             memcpy(s_eps[tag].in_buf, data, n);
         }
@@ -179,11 +183,15 @@ static usbip_submit_t build_urb(int idx, bool in, size_t length) {
  * packets and ends at the first short one. An interrupt read is one report:
  * asking for more would wait for a second report. */
 static size_t in_request(int idx) {
+    size_t mps = s_endpoints[idx].remote_max_packet;
     if (s_endpoints[idx].type == USB_XFER_INTERRUPT) {
-        size_t n = s_endpoints[idx].remote_max_packet;
-        return n == 0 ? PACKET_MAX : (n > CHUNK ? CHUNK : n);
+        size_t n = mps == 0 ? PACKET_MAX : mps;
+        return n > IN_CHUNK ? IN_CHUNK : n;
     }
-    return CHUNK;
+    /* At least one whole packet of the device: it is what the device answers
+     * in, and a smaller buffer is an overflow rather than a short read. */
+    size_t n = mps > CHUNK ? mps : CHUNK;
+    return n > IN_CHUNK ? IN_CHUNK : n;
 }
 
 static void request_in(int idx) {

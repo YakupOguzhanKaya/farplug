@@ -61,15 +61,18 @@ typedef struct {
     bool sending;
     bool zlp_after;
     uint16_t in_len;
-    uint8_t in_buf[CHUNK];
+    /* The UDC moves these with DMA, which wants a word boundary: a buffer two
+     * bytes off makes every packet the host sends arrive two bytes late, and a
+     * mass-storage command block then starts with a corrupt signature. */
+    uint8_t in_buf[CHUNK] __attribute__((aligned(4)));
     bool retry;
     TickType_t retry_at;
     /* OUT: host packets gathered into one URB. */
     bool armed;
     uint8_t inflight;
-    uint8_t packet[PACKET_MAX];
+    uint8_t packet[PACKET_MAX] __attribute__((aligned(4)));
     uint16_t acc_len;
-    uint8_t acc[CHUNK];
+    uint8_t acc[CHUNK] __attribute__((aligned(4)));
     TickType_t last_packet;
     bool halted;
 } ep_state_t;
@@ -102,7 +105,7 @@ static TaskHandle_t s_worker;
 
 /* A control transfer forwarded from the TinyUSB task, which waits for it. */
 static SemaphoreHandle_t s_ctrl_done;
-static uint8_t s_ctrl_buf[256];
+static uint8_t s_ctrl_buf[256] __attribute__((aligned(4)));
 static uint8_t s_ctrl_setup[8];
 static size_t s_ctrl_len;
 static int32_t s_ctrl_status;

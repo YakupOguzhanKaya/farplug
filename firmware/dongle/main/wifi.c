@@ -69,6 +69,10 @@ esp_err_t wifi_start(void) {
               "ip handler");
     init_once(esp_wifi_set_mode(WIFI_MODE_STA), "sta mode");
     init_once(esp_wifi_start(), "wifi start");
+    /* Modem sleep delays every packet until the next beacon, which turns each
+     * 1 KiB USB/IP round trip into tens of milliseconds. This is the mirrored
+     * device's data path, and the board is USB powered, so stay awake. */
+    init_once(esp_wifi_set_ps(WIFI_PS_NONE), "wifi ps");
 
     s_started = true;
     return ESP_OK;

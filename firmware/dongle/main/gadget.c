@@ -4,6 +4,7 @@
 
 #include "led.h"
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -26,22 +27,28 @@ static const char *TAG = "gadget";
 #define DESCRIPTOR_MAX 256
 #define STRING_MAX 40
 #define PACKET_MAX 64
-/* One remote URB: a whole high-speed packet, so a USB 2.0 device behind a
- * Linux server is never asked for less than it sends (that is an overflow). */
-#define CHUNK 512
-/* A read has to be at least as large as one packet of the device. SuperSpeed
- * bulk endpoints send up to 1024 bytes in a packet, and asking for less than
- * that makes the device overflow the buffer instead of answering. */
+/* Reads ask for one packet of the device (SuperSpeed bulk endpoints send
+ * 1024-byte packets) and keep several such URBs in flight. Writes gather a
+ * whole full-speed transfer (mass storage sends up to 16 KiB) and forward it
+ * as one URB: splitting a 16 KiB write into 512-byte URBs stalled the real
+ * device, and one read URB at a time made every FAT scan take tens of
+ * seconds. */
 #define IN_CHUNK 1024
+#define OUT_CHUNK 16384
+/* Bulk IN URBs in flight per endpoint: one packet per URB is the only size
+ * that is safe, so the round trip is hidden by keeping several in flight. */
+#define IN_SLOTS 8
 /* OUT URBs in flight per endpoint before the host is made to wait (NAK). */
 #define MAX_OUT_INFLIGHT 2
-/* Tag of a control transfer; endpoint transfers are tagged with their index. */
-#define TAG_CONTROL 0xffu
+/* Tag of a control transfer; endpoint tags carry endpoint, slot and generation. */
+#define TAG_CONTROL 0xffffffffu
 #define CONTROL_TIMEOUT_MS 5000
-/* A partial write is sent on when the host has been quiet for a tick. At least
- * one tick, also as the worker's wait: in milliseconds it can round to zero
- * and the worker would spin. */
-#define OUT_FLUSH_TICKS 1
+/* A partial write is sent on once the host has been quiet for a while. A
+ * 120 KiB full-speed transfer takes about 100 ms of back-to-back packets, so
+ * a shorter timeout fires in the middle, cuts the data phase into tiny URBs
+ * and stalls the device. This is also the worker's wait: at least one tick,
+ * because in milliseconds it can round to zero and the worker would spin. */
+#define OUT_FLUSH_TICKS 3
 
 typedef enum {
     EV_START,   /* the host configured us: open for business */
@@ -55,28 +62,45 @@ typedef enum {
 typedef struct {
     event_kind_t kind;
     uint8_t idx;
+    uint8_t slot;
     uint16_t len;
     int32_t status;
+    uint32_t gen;
 } gadget_event_t;
 
 typedef struct {
-    /* IN: one URB at a time to the device, then its data to the host. */
-    bool waiting;
+    bool used;
+    bool replied;
+    uint16_t len;
+    int32_t status;
+} in_slot_t;
+
+typedef struct {
+    /* Bumped when the endpoint is reset or a halt is cleared: replies to URBs
+     * submitted before it belong to an abandoned transfer and are dropped. */
+    uint32_t gen;
+    /* IN: URBs in flight to the device, delivered to the host in order. */
+    uint8_t in_head;
+    uint8_t in_tail;
+    uint8_t in_count;
     bool sending;
     bool zlp_after;
-    uint16_t in_len;
+    bool retry;
+    bool in_discard;
+    TickType_t retry_at;
     /* The UDC moves these with DMA, which wants a word boundary: a buffer two
      * bytes off makes every packet the host sends arrive two bytes late, and a
      * mass-storage command block then starts with a corrupt signature. */
-    uint8_t in_buf[IN_CHUNK] __attribute__((aligned(4)));
-    bool retry;
-    TickType_t retry_at;
+    uint8_t *in_bufs; /* IN_SLOTS * IN_CHUNK, each slot IN_CHUNK bytes */
+    uint8_t *in_send; /* IN_SLOTS * IN_CHUNK, batched host transfer */
+    uint8_t send_slots; /* slots gathered into the current host transfer */
+    in_slot_t in_slots[IN_SLOTS];
     /* OUT: host packets gathered into one URB. */
     bool armed;
     uint8_t inflight;
     uint8_t packet[PACKET_MAX] __attribute__((aligned(4)));
     uint16_t acc_len;
-    uint8_t acc[CHUNK] __attribute__((aligned(4)));
+    uint8_t *acc;
     TickType_t last_packet;
     bool halted;
 } ep_state_t;
@@ -99,6 +123,9 @@ static QueueHandle_t s_events;
 static ep_state_t s_eps[GADGET_MAX_ENDPOINTS];
 /* Held while TinyUSB is touched from the worker, and while it is torn down. */
 static SemaphoreHandle_t s_usb_lock;
+/* Protects an endpoint's generation and slot buffers between the reader task
+ * (copying a reply) and the worker (abandoning the pipeline on reset). */
+static SemaphoreHandle_t s_gen_lock;
 static volatile bool s_active;
 
 /* Whether the class driver should be part of the TinyUSB device. It must be 0
@@ -106,6 +133,9 @@ static volatile bool s_active;
  * its reset and open callbacks from any device, and ours has no queue then. */
 static volatile bool s_driver_wanted;
 static TaskHandle_t s_worker;
+/* Set once the host's configuration has been passed on to the real device. */
+static bool s_config_forwarded;
+static bool forward_control(bool in, uint16_t len);
 
 /* A control transfer forwarded from the TinyUSB task, which waits for it. */
 static SemaphoreHandle_t s_ctrl_done;
@@ -120,6 +150,15 @@ static void post(event_kind_t kind, uint8_t idx, uint16_t len, int32_t status) {
         return; /* TinyUSB is up for the console, not for a mirrored device */
     }
     gadget_event_t ev = {.kind = kind, .idx = idx, .len = len, .status = status};
+    xQueueSend(s_events, &ev, 0);
+}
+
+static void post_reply(uint8_t idx, uint8_t slot, uint16_t len, int32_t status, uint32_t gen) {
+    if (s_events == NULL) {
+        return;
+    }
+    gadget_event_t ev = {.kind = EV_REPLY, .idx = idx, .slot = slot, .len = len, .status = status,
+                         .gen = gen};
     xQueueSend(s_events, &ev, 0);
 }
 
@@ -153,19 +192,27 @@ static void on_complete(void *ctx, uint32_t tag, int32_t status, const uint8_t *
         xSemaphoreGive(s_ctrl_done);
         return;
     }
-    if (tag >= s_endpoint_count) {
+    uint8_t idx = (uint8_t)(tag & 0xffu);
+    uint8_t slot = (uint8_t)((tag >> 8) & 0x0fu);
+    uint32_t gen = tag >> 12;
+    if (idx >= s_endpoint_count) {
         return;
     }
-    if (is_in((int)tag)) {
-        /* Safe without a lock: the buffer is only refilled by the one URB
-         * outstanding, and only sent once this event is handled. */
+    if (is_in((int)idx)) {
         size_t n = len < IN_CHUNK ? len : IN_CHUNK;
-        if (data != NULL && n > 0) {
-            memcpy(s_eps[tag].in_buf, data, n);
+        xSemaphoreTake(s_gen_lock, portMAX_DELAY);
+        bool current = gen == s_eps[idx].gen && slot < IN_SLOTS;
+        if (current && data != NULL && n > 0) {
+            memcpy(s_eps[idx].in_bufs + (size_t)slot * IN_CHUNK, data, n);
         }
-        len = n;
+        xSemaphoreGive(s_gen_lock);
+        if (!current) {
+            return; /* stale reply from before a reset */
+        }
+        post_reply(idx, slot, (uint16_t)n, status, gen);
+        return;
     }
-    post(EV_REPLY, (uint8_t)tag, (uint16_t)len, status);
+    post_reply(idx, 0, (uint16_t)len, status, gen);
 }
 
 /* --- the worker ---------------------------------------------------------- */
@@ -188,20 +235,47 @@ static size_t in_request(int idx) {
         size_t n = mps == 0 ? PACKET_MAX : mps;
         return n > IN_CHUNK ? IN_CHUNK : n;
     }
-    /* At least one whole packet of the device: it is what the device answers
-     * in, and a smaller buffer is an overflow rather than a short read. */
-    size_t n = mps > CHUNK ? mps : CHUNK;
+    /* Never more than one packet of the device: asking for more than it has
+     * left hangs the URB when the remainder is an exact multiple of its max
+     * packet (it sends full packets, no short one, and waits). */
+    size_t n = mps < 512 ? 512 : mps;
     return n > IN_CHUNK ? IN_CHUNK : n;
 }
 
-static void request_in(int idx) {
+static uint32_t endpoint_tag(int idx, uint8_t slot, uint32_t gen) {
+    return (uint32_t)idx | ((uint32_t)slot << 8) | ((gen & 0xfffffu) << 12);
+}
+
+static uint8_t in_depth(int idx) {
+    return s_endpoints[idx].type == USB_XFER_BULK ? IN_SLOTS : 1;
+}
+
+/* Fill the IN pipeline up to its depth. One report per URB for interrupt
+ * endpoints; bulk endpoints keep several packets in flight to hide the
+ * round trip across the network. */
+static void in_submit(int idx) {
     ep_state_t *ep = &s_eps[idx];
-    if (ep->waiting || ep->sending || ep->halted) {
+    if (ep->halted || ep->retry || ep->in_discard) {
         return;
     }
-    usbip_submit_t urb = build_urb(idx, true, in_request(idx));
-    if (usbip_mirror_submit(s_mirror, &urb, NULL, 0, (uint32_t)idx) == 0) {
-        ep->waiting = true;
+    uint8_t depth = in_depth(idx);
+    while (ep->in_count < depth) {
+        uint8_t slot = ep->in_tail;
+        in_slot_t *s = &ep->in_slots[slot];
+        if (s->used) {
+            break;
+        }
+        usbip_submit_t urb = build_urb(idx, true, in_request(idx));
+        uint32_t tag = endpoint_tag(idx, slot, ep->gen);
+        if (usbip_mirror_submit(s_mirror, &urb, NULL, 0, tag) != 0) {
+            break;
+        }
+        s->used = true;
+        s->replied = false;
+        s->len = 0;
+        s->status = 0;
+        ep->in_tail = (uint8_t)((slot + 1) % IN_SLOTS);
+        ep->in_count++;
     }
 }
 
@@ -222,11 +296,12 @@ static void arm_out(int idx) {
 
 static void flush_out(int idx) {
     ep_state_t *ep = &s_eps[idx];
-    if (ep->acc_len == 0) {
+    if (ep->acc_len == 0 || ep->inflight >= MAX_OUT_INFLIGHT) {
         return;
     }
     usbip_submit_t urb = build_urb(idx, false, ep->acc_len);
-    if (usbip_mirror_submit(s_mirror, &urb, ep->acc, ep->acc_len, (uint32_t)idx) == 0) {
+    uint32_t tag = endpoint_tag(idx, 0, ep->gen);
+    if (usbip_mirror_submit(s_mirror, &urb, ep->acc, ep->acc_len, tag) == 0) {
         ep->inflight++;
     }
     ep->acc_len = 0;
@@ -234,8 +309,8 @@ static void flush_out(int idx) {
 
 /* A packet from the host. A full-speed device takes each full packet as it
  * comes. A high-speed one would take a 64-byte URB as a short packet, the end
- * of the transfer, so packets are gathered until a short one, a full 512, or
- * a pause. */
+ * of the transfer, so packets are gathered until a short one, a full
+ * OUT_CHUNK, or a pause. */
 static void on_out(int idx, uint16_t len) {
     ep_state_t *ep = &s_eps[idx];
     ep->armed = false;
@@ -246,58 +321,106 @@ static void on_out(int idx, uint16_t len) {
     ep->acc_len = (uint16_t)(ep->acc_len + len);
     ep->last_packet = xTaskGetTickCount();
     bool short_packet = len < s_endpoints[idx].max_packet;
-    if (short_packet || ep->acc_len + PACKET_MAX > CHUNK ||
+    if (short_packet || ep->acc_len + PACKET_MAX > OUT_CHUNK ||
         s_endpoints[idx].remote_max_packet <= s_endpoints[idx].max_packet) {
         flush_out(idx);
     }
     arm_out(idx);
 }
 
-static void on_reply(int idx, uint16_t len, int32_t status) {
+static void on_out_reply(int idx, int32_t status) {
     ep_state_t *ep = &s_eps[idx];
     uint8_t addr = s_endpoints[idx].mirror;
-
-    if (!is_in(idx)) {
-        if (ep->inflight > 0) {
-            ep->inflight--;
-        }
-        if (status == -USBIP_EPIPE) {
-            ep->halted = true;
-            usbd_edpt_stall(s_rhport, addr);
-        }
-        arm_out(idx);
-        return;
+    if (status != 0) {
+        ESP_LOGW(TAG, "write to %02x failed: %d", s_endpoints[idx].remote, (int)status);
     }
-
-    ep->waiting = false;
+    if (ep->inflight > 0) {
+        ep->inflight--;
+    }
     if (status == -USBIP_EPIPE) {
-        /* The device stalled: so do we, and the host clears it with
-         * CLEAR_FEATURE, which goes to the device too. */
         ep->halted = true;
         usbd_edpt_stall(s_rhport, addr);
-        return;
     }
-    if (status != 0) {
-        /* Tried again shortly, from the worker's tick, so a device that keeps
-         * failing does not get hammered. */
-        ESP_LOGW(TAG, "read on %02x failed: %d", s_endpoints[idx].remote, (int)status);
-        ep->retry = true;
-        ep->retry_at = xTaskGetTickCount() + pdMS_TO_TICKS(100);
-        return;
-    }
+    arm_out(idx);
+}
 
-    /* Our packets are 64 bytes. A transfer that the device ended short, on a
-     * multiple of 64, looks unfinished to the host unless a zero-length
-     * packet follows; one that came back empty is that packet. */
-    uint16_t mps = s_endpoints[idx].max_packet;
-    ep->zlp_after = len > 0 && len < in_request(idx) && mps != 0 && len % mps == 0 &&
-                    s_endpoints[idx].type == USB_XFER_BULK;
-    ep->in_len = len;
-    if (usb_xfer(idx, ep->in_buf, len)) {
-        ep->sending = true;
-    } else {
-        ESP_LOGW(TAG, "cannot hand %u bytes to the host on %02x", len, addr);
+/* Hand the replied slots to the host in submission order, one TinyUSB
+ * transfer at a time. Slots that ended in an error or belong to an abandoned
+ * pipeline are dropped so the ring always drains. */
+static void in_deliver(int idx) {
+    ep_state_t *ep = &s_eps[idx];
+    while (!ep->sending && ep->in_count > 0) {
+        uint8_t slot = ep->in_head;
+        in_slot_t *s = &ep->in_slots[slot];
+        if (!s->used || !s->replied) {
+            break;
+        }
+        if (ep->halted || ep->in_discard) {
+            /* drop this slot */
+        } else if (s->status == -USBIP_EPIPE) {
+            ep->halted = true;
+            usbd_edpt_stall(s_rhport, s_endpoints[idx].mirror);
+            ep->in_discard = true;
+        } else if (s->status != 0) {
+            /* Tried again shortly from the tick, so a device that keeps
+             * failing does not get hammered. */
+            ESP_LOGW(TAG, "read on %02x failed: %d", s_endpoints[idx].remote, (int)s->status);
+            ep->retry = true;
+            ep->retry_at = xTaskGetTickCount() + pdMS_TO_TICKS(100);
+            ep->in_discard = true;
+        } else {
+            /* Our packets are 64 bytes. A transfer that the device ended
+             * short, on a multiple of 64, looks unfinished to the host unless
+             * a zero-length packet follows; one that came back empty is that
+             * packet. */
+            size_t want = in_request(idx);
+            uint16_t mps = s_endpoints[idx].max_packet;
+            uint8_t n = 1;
+            size_t total = s->len;
+            memcpy(ep->in_send, ep->in_bufs + (size_t)slot * IN_CHUNK, s->len);
+            /* Consecutive full packets are one continuous stream for the
+             * host; batching them avoids one full-speed handoff per KiB. A
+             * short reply is a USB transfer boundary and stays on its own. */
+            if (s_endpoints[idx].type == USB_XFER_BULK && s->len == want) {
+                while (n < IN_SLOTS && n < ep->in_count) {
+                    uint8_t k = (uint8_t)((slot + n) % IN_SLOTS);
+                    in_slot_t *nk = &ep->in_slots[k];
+                    if (!nk->used || !nk->replied || nk->status != 0 || nk->len != want) {
+                        break;
+                    }
+                    memcpy(ep->in_send + total, ep->in_bufs + (size_t)k * IN_CHUNK, nk->len);
+                    total += nk->len;
+                    n++;
+                }
+            }
+            ep->zlp_after = s->len > 0 && s->len < want && mps != 0 && s->len % mps == 0 &&
+                            s_endpoints[idx].type == USB_XFER_BULK;
+            ep->send_slots = n;
+            if (usb_xfer(idx, ep->in_send, (uint16_t)total)) {
+                ep->sending = true;
+                return; /* slots released in on_in_done */
+            }
+            ESP_LOGW(TAG, "cannot hand %u bytes to the host on %02x", (unsigned)total,
+                     s_endpoints[idx].mirror);
+            for (uint8_t k = 0; k < n; k++) {
+                uint8_t si = (uint8_t)((slot + k) % IN_SLOTS);
+                ep->in_slots[si].used = false;
+                ep->in_slots[si].replied = false;
+                ep->in_head = (uint8_t)((si + 1) % IN_SLOTS);
+                ep->in_count--;
+            }
+            ep->send_slots = 0;
+            continue;
+        }
+        s->used = false;
+        s->replied = false;
+        ep->in_head = (uint8_t)((slot + 1) % IN_SLOTS);
+        ep->in_count--;
     }
+    if (ep->in_count == 0 && ep->in_discard && !ep->halted) {
+        ep->in_discard = false;
+    }
+    in_submit(idx);
 }
 
 static void on_in_done(int idx) {
@@ -305,26 +428,56 @@ static void on_in_done(int idx) {
     ep->sending = false;
     if (ep->zlp_after) {
         ep->zlp_after = false;
-        if (usb_xfer(idx, ep->in_buf, 0)) {
+        if (usb_xfer(idx, ep->in_send, 0)) {
             ep->sending = true;
             return;
         }
     }
-    request_in(idx);
+    for (uint8_t k = 0; k < ep->send_slots && ep->in_count > 0; k++) {
+        in_slot_t *s = &ep->in_slots[ep->in_head];
+        if (!s->used || !s->replied) {
+            break;
+        }
+        s->used = false;
+        s->replied = false;
+        ep->in_head = (uint8_t)((ep->in_head + 1) % IN_SLOTS);
+        ep->in_count--;
+    }
+    ep->send_slots = 0;
+    if (ep->in_count == 0 && ep->in_discard && !ep->halted) {
+        ep->in_discard = false;
+    }
+    in_submit(idx);
+    in_deliver(idx);
+}
+
+static void endpoint_reset(int idx) {
+    ep_state_t *ep = &s_eps[idx];
+    /* Replies to URBs already submitted carry the old generation and are
+     * discarded, so their slots are free to reuse at once. */
+    xSemaphoreTake(s_gen_lock, portMAX_DELAY);
+    ep->gen++;
+    xSemaphoreGive(s_gen_lock);
+    ep->in_head = 0;
+    ep->in_tail = 0;
+    ep->in_count = 0;
+    memset(ep->in_slots, 0, sizeof(ep->in_slots));
+    ep->sending = false;
+    ep->zlp_after = false;
+    ep->send_slots = 0;
+    ep->retry = false;
+    ep->in_discard = false;
+    ep->armed = false;
+    ep->inflight = 0;
+    ep->acc_len = 0;
+    ep->halted = false;
 }
 
 static void on_start(void) {
     for (size_t i = 0; i < s_endpoint_count; i++) {
-        ep_state_t *ep = &s_eps[i];
-        /* Endpoints were just opened: nothing is armed or being sent. URBs
-         * already at the device still come back and are accounted for. */
-        ep->armed = false;
-        ep->sending = false;
-        ep->zlp_after = false;
-        ep->halted = false;
-        ep->acc_len = 0;
+        endpoint_reset((int)i);
         if (is_in((int)i)) {
-            request_in((int)i);
+            in_submit((int)i);
         } else {
             arm_out((int)i);
         }
@@ -339,8 +492,7 @@ static void handle(const gadget_event_t *ev) {
         break;
     case EV_RESET:
         for (size_t i = 0; i < s_endpoint_count; i++) {
-            s_eps[i].armed = false;
-            s_eps[i].sending = false;
+            endpoint_reset((int)i);
         }
         break;
     case EV_OUT:
@@ -350,12 +502,26 @@ static void handle(const gadget_event_t *ev) {
         on_in_done(idx);
         break;
     case EV_REPLY:
-        on_reply(idx, ev->len, ev->status);
+        if (ev->gen == s_eps[idx].gen) {
+            if (is_in(idx)) {
+                if (ev->slot < IN_SLOTS) {
+                    in_slot_t *s = &s_eps[idx].in_slots[ev->slot];
+                    if (s->used && !s->replied) {
+                        s->replied = true;
+                        s->len = ev->len;
+                        s->status = ev->status;
+                        in_deliver(idx);
+                    }
+                }
+            } else {
+                on_out_reply(idx, ev->status);
+            }
+        }
         break;
     case EV_CLEAR:
-        s_eps[idx].halted = false;
+        endpoint_reset(idx);
         if (is_in(idx)) {
-            request_in(idx);
+            in_submit(idx);
         } else {
             arm_out(idx);
         }
@@ -383,7 +549,9 @@ static void worker_task(void *arg) {
                 }
                 if (ep->retry && (int32_t)(now - ep->retry_at) >= 0) {
                     ep->retry = false;
-                    request_in((int)i);
+                    if (is_in((int)i)) {
+                        in_submit((int)i);
+                    }
                 }
             }
         }
@@ -401,6 +569,7 @@ static bool gd_deinit(void) {
 
 static void gd_reset(uint8_t rhport) {
     (void)rhport;
+    s_config_forwarded = false;
     if (!s_active) {
         return;
     }
@@ -412,6 +581,22 @@ static uint16_t gd_open(uint8_t rhport, tusb_desc_interface_t const *itf, uint16
     if (itf->bLength < sizeof(tusb_desc_interface_t)) {
         return 0;
     }
+
+    /* The host's SET_CONFIGURATION stops at our gadget; the real device never
+     * sees it. The server may have handed us a device that was never
+     * configured (its own driver was unbound first), and without this its
+     * endpoints do not exist and every submit is rejected. Pass it on once. */
+    if (!s_config_forwarded) {
+        s_config_forwarded = true;
+        memset(s_ctrl_setup, 0, sizeof(s_ctrl_setup));
+        s_ctrl_setup[0] = 0x00;          /* host-to-device, standard, device */
+        s_ctrl_setup[1] = 0x09;          /* SET_CONFIGURATION */
+        s_ctrl_setup[2] = s_config[5];   /* bConfigurationValue */
+        if (!forward_control(false, 0)) {
+            ESP_LOGW(TAG, "SET_CONFIGURATION %u failed on the device", s_config[5]);
+        }
+    }
+
     uint16_t consumed = itf->bLength;
     uint8_t const *desc = (uint8_t const *)itf + itf->bLength;
     uint8_t const *end = (uint8_t const *)itf + max_len;
@@ -585,6 +770,44 @@ usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count) {
 
 /* --- installation -------------------------------------------------------- */
 
+/* Endpoint buffers are heap-allocated per endpoint: at 16 KiB each, statically
+ * reserving one for each of the eight possible endpoints would not fit. */
+static void free_endpoint_buffers(void) {
+    for (size_t i = 0; i < GADGET_MAX_ENDPOINTS; i++) {
+        if (s_eps[i].in_bufs != NULL) {
+            heap_caps_free(s_eps[i].in_bufs);
+            s_eps[i].in_bufs = NULL;
+        }
+        if (s_eps[i].in_send != NULL) {
+            heap_caps_free(s_eps[i].in_send);
+            s_eps[i].in_send = NULL;
+        }
+        if (s_eps[i].acc != NULL) {
+            heap_caps_free(s_eps[i].acc);
+            s_eps[i].acc = NULL;
+        }
+    }
+}
+
+static esp_err_t alloc_endpoint_buffers(void) {
+    const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
+    for (size_t i = 0; i < s_endpoint_count; i++) {
+        if ((s_endpoints[i].mirror & 0x80u) != 0) {
+            s_eps[i].in_bufs = heap_caps_aligned_alloc(4, (size_t)IN_SLOTS * IN_CHUNK, caps);
+            s_eps[i].in_send = heap_caps_aligned_alloc(4, (size_t)IN_SLOTS * IN_CHUNK, caps);
+            if (s_eps[i].in_bufs == NULL || s_eps[i].in_send == NULL) {
+                return ESP_ERR_NO_MEM;
+            }
+        } else {
+            s_eps[i].acc = heap_caps_aligned_alloc(4, OUT_CHUNK, caps);
+            if (s_eps[i].acc == NULL) {
+                return ESP_ERR_NO_MEM;
+            }
+        }
+    }
+    return ESP_OK;
+}
+
 esp_err_t gadget_store(const uint8_t *device, size_t device_len, const uint8_t *config,
                        size_t config_len, const gadget_endpoint_t *endpoints,
                        size_t n_endpoints, const char *manufacturer, const char *product,
@@ -603,8 +826,15 @@ esp_err_t gadget_store(const uint8_t *device, size_t device_len, const uint8_t *
     s_device_len = sizeof(s_device);
     memcpy(s_config, config, config_len);
     s_config_len = config_len;
+    free_endpoint_buffers();
     memcpy(s_endpoints, endpoints, n_endpoints * sizeof(*endpoints));
     s_endpoint_count = n_endpoints;
+    esp_err_t buf_err = alloc_endpoint_buffers();
+    if (buf_err != ESP_OK) {
+        free_endpoint_buffers();
+        s_endpoint_count = 0;
+        return buf_err;
+    }
 
     /* esp_tinyusb serves strings from a table whose entry 0 is the language
      * list, so the device's own indices are renumbered 1, 2 and 3. */
@@ -646,10 +876,12 @@ esp_err_t gadget_install(usbip_mirror_t *mirror) {
         return ESP_ERR_INVALID_STATE;
     }
     if (s_events == NULL) {
-        s_events = xQueueCreate(32, sizeof(gadget_event_t));
+        s_events = xQueueCreate(128, sizeof(gadget_event_t));
         s_usb_lock = xSemaphoreCreateMutex();
+        s_gen_lock = xSemaphoreCreateMutex();
         s_ctrl_done = xSemaphoreCreateBinary();
-        if (s_events == NULL || s_usb_lock == NULL || s_ctrl_done == NULL) {
+        if (s_events == NULL || s_usb_lock == NULL || s_gen_lock == NULL ||
+            s_ctrl_done == NULL) {
             return ESP_ERR_NO_MEM;
         }
     }
@@ -658,6 +890,7 @@ esp_err_t gadget_install(usbip_mirror_t *mirror) {
     }
 
     s_mirror = mirror;
+    s_config_forwarded = false;
     mirror->hooks.complete = on_complete;
     mirror->hooks.unlinked = NULL;
     mirror->hooks.ctx = NULL;
@@ -666,7 +899,15 @@ esp_err_t gadget_install(usbip_mirror_t *mirror) {
     gadget_event_t drop;
     while (xQueueReceive(s_events, &drop, 0) == pdTRUE) {
     }
-    memset(s_eps, 0, sizeof(s_eps));
+    for (size_t i = 0; i < GADGET_MAX_ENDPOINTS; i++) {
+        uint8_t *in_bufs = s_eps[i].in_bufs;
+        uint8_t *in_send = s_eps[i].in_send;
+        uint8_t *acc = s_eps[i].acc;
+        memset(&s_eps[i], 0, sizeof(s_eps[i]));
+        s_eps[i].in_bufs = in_bufs;
+        s_eps[i].in_send = in_send;
+        s_eps[i].acc = acc;
+    }
 
     tinyusb_config_t cfg = TINYUSB_CONFIG_FULL_SPEED(NULL, NULL);
     cfg.descriptor.device = (const tusb_desc_device_t *)s_device;

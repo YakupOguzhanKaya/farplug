@@ -21,12 +21,22 @@
 #include "soc/soc.h"
 #include "tinyusb.h"
 
+#include "console.h"
+#include "gadget.h"
+
 static void dongle_download_task(void *arg) {
     /* Let the reply reach the person who pressed the button. */
     vTaskDelay(pdMS_TO_TICKS(400));
 
+    /* Tear the USB stack down through the owners that know how: the gadget
+     * worker must be stopped under its lock before TinyUSB is deinited (doing
+     * it raw while the worker is inside TinyUSB crashes and reboots into the
+     * app instead of the ROM). Setup mode owns the port through TinyUSB alone,
+     * so a plain uninstall is the fallback. */
+    gadget_uninstall();
+    console_stop();
     esp_err_t err = tinyusb_driver_uninstall();
-    if (err != ESP_OK) {
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         ESP_LOGW("download", "could not release USB: %s", esp_err_to_name(err));
     }
     vTaskDelay(pdMS_TO_TICKS(50));

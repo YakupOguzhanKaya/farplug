@@ -23,7 +23,7 @@ static const char *TAG = "bridge";
 
 /* One session at a time, so the mirror the gadget drives can live here. */
 static usbip_mirror_t s_mirror;
-static uint8_t s_mirror_buf[1024]; /* one SuperSpeed packet of the device */
+static uint8_t s_mirror_buf[1024]; /* one IN URB, see IN_CHUNK in gadget.c */
 
 /* URBs are submitted from the gadget's worker and from the TinyUSB task, and
  * the reader updates the pending table; all of it under this lock. */
@@ -90,9 +90,15 @@ static int dial(const char *host, int port) {
         return -1;
     }
     int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (fd >= 0 && connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
-        close(fd);
-        fd = -1;
+    if (fd >= 0) {
+        /* Request/answer small headers back to back: Nagle's delay would sit
+         * on every control block and payload pair. */
+        int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        if (connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
+            close(fd);
+            fd = -1;
+        }
     }
     freeaddrinfo(res);
     return fd;
@@ -380,7 +386,16 @@ static void bridge_task(void *arg) {
         /* Only now: the gadget has taken over the mirror's hooks. The request
          * has been served, so it must not stay armed for the next round. */
         s_attach_wanted = false;
-        xTaskCreate(reader_task, "usbip_rx", 4096, NULL, 5, NULL);
+        if (xTaskCreate(reader_task, "usbip_rx", 4096, NULL, 5, NULL) != pdPASS) {
+            ESP_LOGE(TAG, "cannot start the reader task");
+            led_state(DONGLE_LED_DETACHED);
+            gadget_uninstall();
+            shutdown(fd, SHUT_RDWR);
+            close(fd);
+            console_start();
+            vTaskDelay(pdMS_TO_TICKS(3000));
+            continue;
+        }
         http_set_attached(true); /* the LED follows the host's attach event */
 
         /* Hold the session until the config changes, the link dies, or someone

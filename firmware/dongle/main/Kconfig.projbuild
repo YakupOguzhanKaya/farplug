@@ -1,0 +1,45 @@
+menu "farplug dongle"
+
+    config DONGLE_WIFI_SSID
+        string "Wi-Fi network name"
+        help
+            The network the dongle joins. Empty means the board asks to be set
+            up over USB on its first boot, which is what a new board should do;
+            set at runtime, this is only the fallback.
+
+    config DONGLE_WIFI_PASSWORD
+        string "Wi-Fi password"
+
+    config DONGLE_SERVER
+        string "Default server"
+        default ""
+        help
+            Host name or address of the farplug server. Can be changed at
+            runtime over the control API, which stores it in NVS and wins over
+            this default.
+
+    config DONGLE_LED_GPIO
+        int "Status LED pin (WS2812), -1 for none"
+        default 48
+        help
+            The board's addressable status LED. It differs between Super Mini
+            clones and is not always where the vendor claims, so -1 disables it
+            and GET /led?gpio=N&rgb=hex can find the real one.
+
+    config DONGLE_LED_BRIGHTNESS
+        int "Status LED brightness, percent"
+        range 0 100
+        default 2
+        help
+            Full brightness on a WS2812 is blinding at arm's length; 2 percent
+            is a soft glow. 0 keeps it dark and lets go of the pin entirely.
+
+    config DONGLE_BUSID
+        string "Default device"
+        default ""
+        help
+            Busid to attach, as the server exports it ("printer", "zigbee").
+            Leave empty to attach whatever the server exports when it exports
+            only one device.
+
+endmenu

@@ -1,0 +1,17 @@
+menu "farplug"
+
+    config FARPLUG_WIFI_SSID
+        string "Wi-Fi network name"
+        help
+            The network the board joins. It has to be the same one the client
+            is on.
+
+    config FARPLUG_WIFI_PASSWORD
+        string "Wi-Fi password"
+
+    config FARPLUG_PORT
+        int "USB/IP port"
+        range 1 65535
+        default 3240
+
+endmenu

@@ -1,0 +1,6 @@
+build/
+build-*/
+sdkconfig
+sdkconfig.old
+sdkconfig.supermini
+managed_components/

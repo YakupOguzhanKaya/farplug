@@ -1,0 +1,42 @@
+# The dongle runs on the ESP32-S3 Super Mini: 4 MB flash, 2 MB quad PSRAM, and
+# a single USB-C port that is the USB device once this firmware owns it.
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_QUAD=y
+CONFIG_SPIRAM_SPEED_80M=y
+
+# The CDC console needs the TinyUSB CDC class compiled in, and it is
+# off by default.
+CONFIG_TINYUSB_CDC_ENABLED=y
+CONFIG_TINYUSB_CDC_COUNT=1
+
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_LWIP_MAX_SOCKETS=8
+
+# Setup mode: with no Wi-Fi configured the dongle is a USB network adapter, so
+# the host can open the page and provision it without joining anything.
+CONFIG_TINYUSB_NET_MODE_NCM=y
+
+# A panic has to be readable when the USB port is busy being a gadget.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+
+# 24 IN URBs may be in flight at once; the default 5760-byte window would cap
+# the pipeline below its depth.
+CONFIG_LWIP_TCP_WND_DEFAULT=32768
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_RX_BA_WIN=16
+
+# A lost packet stalls the drive until it is sent again, and the default waits
+# 1.5 seconds before the first try, twice as long before each one after it.
+CONFIG_LWIP_TCP_RTO_TIME=300
+CONFIG_LWIP_TCP_TMR_INTERVAL=50
+
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y

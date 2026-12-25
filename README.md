@@ -44,6 +44,7 @@ disconnect, and re-attach when it is back.
 | 🐧 Linux | ✅ working | ✅ working |
 | 🪟 Windows | — | 🧪 written, not yet tested (x64 and ARM64, uses [usbip-win2] 0.9.8.1) |
 | 🍎 macOS | — | 🧪 serial adapters and keyboards/mice only, not yet tested on a Mac |
+| 📟 ESP32-S3 | 🧪 written, not yet run on hardware (see [firmware](firmware/)) | 🧪 dongle: a USB stick mounts on macOS, long writes not yet proven |
 
 macOS has no USB/IP driver, so the mac client drives the devices it supports
 itself, with an Accessibility permission for keyboards and mice. What works

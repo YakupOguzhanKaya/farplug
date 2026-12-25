@@ -65,6 +65,11 @@ pub enum Request {
     Exports {
         server: String,
     },
+    /// farplug servers announcing themselves, browsed for by the agent for
+    /// the same reason as `Exports`.
+    Discover {
+        timeout_secs: u64,
+    },
     /// Stream input events from attached keyboards and mice, one per line,
     /// until the connection closes. For the program that replays them.
     InputEvents,
@@ -213,11 +218,12 @@ struct Envelope {
     request: Request,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Reply {
     Ok(Status),
     Exports(Exports),
+    Discovered(Vec<crate::discover::Found>),
     Error(String),
 }
 
@@ -226,7 +232,7 @@ pub fn call(paths: &Paths, request: Request) -> Result<Status> {
     match round_trip(paths, request)? {
         Reply::Ok(status) => Ok(status),
         Reply::Error(e) => Err(anyhow!(e)),
-        Reply::Exports(_) => bail!("unexpected reply from the agent"),
+        _ => bail!("unexpected reply from the agent"),
     }
 }
 
@@ -240,12 +246,30 @@ pub fn exports(paths: &Paths, server: &str) -> Result<Exports> {
     )? {
         Reply::Exports(e) => Ok(e),
         Reply::Error(e) => Err(anyhow!(e)),
-        Reply::Ok(_) => bail!("unexpected reply from the agent"),
+        _ => bail!("unexpected reply from the agent"),
+    }
+}
+
+/// Servers the agent hears from within `timeout`.
+pub fn discover(paths: &Paths, timeout: Duration) -> Result<Vec<crate::discover::Found>> {
+    let (sock, token) = connect(paths)?;
+    sock.set_read_timeout(Some(timeout.saturating_add(TIMEOUT)))?;
+    let request = Request::Discover {
+        timeout_secs: timeout.as_secs(),
+    };
+    match exchange(sock, token, request)? {
+        Reply::Discovered(found) => Ok(found),
+        Reply::Error(e) => Err(anyhow!(e)),
+        _ => bail!("unexpected reply from the agent"),
     }
 }
 
 fn round_trip(paths: &Paths, request: Request) -> Result<Reply> {
-    let (mut sock, token) = connect(paths)?;
+    let (sock, token) = connect(paths)?;
+    exchange(sock, token, request)
+}
+
+fn exchange(mut sock: impl Read + Write, token: String, request: Request) -> Result<Reply> {
     write_line(&mut sock, &Envelope { token, request })?;
     read_line::<Reply>(&mut sock).context("reading the agent's reply")
 }
@@ -338,6 +362,17 @@ pub fn write_exports(sock: &mut impl Write, result: Result<Exports>) -> Result<(
     write_line(sock, &reply)
 }
 
+pub fn write_discovered(
+    sock: &mut impl Write,
+    result: Result<Vec<crate::discover::Found>>,
+) -> Result<()> {
+    let reply = match result {
+        Ok(found) => Reply::Discovered(found),
+        Err(e) => Reply::Error(format!("{e:#}")),
+    };
+    write_line(sock, &reply)
+}
+
 #[cfg(unix)]
 pub fn write_event(sock: &mut impl Write, e: &crate::hid::Event) -> Result<()> {
     write_line(sock, e)
@@ -386,5 +421,22 @@ mod tests {
         );
         let back: Envelope = serde_json::from_str(r#"{"token":"t","op":"status"}"#).unwrap();
         assert_eq!(back.request, Request::Status);
+    }
+
+    #[test]
+    fn discovered_servers_survive_the_wire() {
+        let found = vec![crate::discover::Found {
+            name: "garage".into(),
+            host: "garage.local.".into(),
+            addresses: vec!["10.0.0.2".parse().unwrap(), "fe80::1".parse().unwrap()],
+            port: 3240,
+            version: None,
+        }];
+        let mut line = Vec::new();
+        write_discovered(&mut line, Ok(found.clone())).unwrap();
+        match read_line(&mut line.as_slice()).unwrap() {
+            Reply::Discovered(back) => assert_eq!(back, found),
+            other => panic!("unexpected reply: {other:?}"),
+        }
     }
 }

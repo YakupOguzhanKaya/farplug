@@ -100,10 +100,7 @@ fn main() -> Result<()> {
     };
     match cli.cmd {
         Cmd::List => list(&server()?),
-        #[cfg(target_os = "linux")]
-        Cmd::Discover { timeout } => discover_servers(Duration::from_secs(timeout)),
-        #[cfg(not(target_os = "linux"))]
-        Cmd::Discover { .. } => bail!("service discovery is not implemented on this platform yet"),
+        Cmd::Discover { timeout } => discover_servers(&paths, Duration::from_secs(timeout)),
         Cmd::Attach {
             devices,
             foreground: true,
@@ -200,14 +197,20 @@ fn named_server(paths: &Paths, name: &Option<String>) -> Result<Option<String>> 
     }
 }
 
-/// A server's address, looking `name` up among the agent's aliases first.
+/// A server's address, looking `name` up among the agent's aliases first,
+/// then `~/.ssh/config`, which the agent cannot read itself.
 fn resolve_alias(paths: &Paths, name: &str) -> Result<Server> {
-    if let Ok(status) = ipc::call(paths, Request::Status) {
-        if let Some(s) = status.server_named(name) {
-            return Server::parse(s);
-        }
+    let status = ipc::call(paths, Request::Status).ok();
+    if let Some(known) = status.as_ref().and_then(|s| s.server_named(name)) {
+        return Server::parse(known);
     }
-    Server::parse(name)
+    let server = Server::parse(name)?;
+    // The agent matches saved servers as saved; one saved before ssh-config
+    // lookups existed must not be rewritten.
+    if status.is_some_and(|s| s.servers.contains(&server.to_string())) {
+        return Ok(server);
+    }
+    Ok(server.canonical().unwrap_or(server))
 }
 
 fn list(server: &Server) -> Result<()> {
@@ -232,9 +235,8 @@ fn list(server: &Server) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn discover_servers(timeout: Duration) -> Result<()> {
-    let found = farplug::discover::browse(timeout)?;
+fn discover_servers(paths: &Paths, timeout: Duration) -> Result<()> {
+    let found = farplug::discover::find(paths, timeout)?;
     if found.is_empty() {
         println!(
             "no farplug servers answered in {}s; is farplugd running on this network?",

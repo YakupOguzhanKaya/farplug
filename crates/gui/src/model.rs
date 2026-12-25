@@ -26,7 +26,6 @@ pub struct Model {
     /// Per server: labels and usage; missing for servers older than 0.3.2.
     pub info: BTreeMap<String, ServerInfo>,
     /// Servers announcing themselves on the local network.
-    #[cfg(target_os = "linux")]
     pub discovered: Vec<farplug::discover::Found>,
     /// The state each device was in on the previous poll, to notice changes
     /// worth telling the user about.
@@ -194,6 +193,15 @@ fn fetch(_: &Paths, server: &str) -> Fetched {
     (devices, info)
 }
 
+/// The host `ssh` would use, so the root agent never sees an alias that only
+/// exists in the user's `~/.ssh/config`.
+fn canonical(server: String) -> String {
+    match farplug::Server::parse(&server) {
+        Ok(s) => s.canonical().map(|c| c.to_string()).unwrap_or(server),
+        Err(_) => server,
+    }
+}
+
 /// Starts the background threads; `repaint` is called whenever the model
 /// changes.
 pub fn spawn(
@@ -213,6 +221,9 @@ pub fn spawn(
             crate::launch::ensure_agent(&paths);
             let req = match action.take() {
                 None => Request::Status,
+                // Every action but AddServer names a server from the agent's
+                // saved list, which the agent matches as saved. Rewriting one
+                // saved before ssh-config lookups existed would match nothing.
                 Some(Action::Attach { server, id }) => Request::Attach {
                     server,
                     devices: vec![id],
@@ -221,7 +232,9 @@ pub fn spawn(
                     server: Some(server),
                     devices: vec![id],
                 },
-                Some(Action::AddServer(server)) => Request::AddServer { server },
+                Some(Action::AddServer(server)) => Request::AddServer {
+                    server: canonical(server),
+                },
                 Some(Action::RemoveServer(server)) => Request::RemoveServer { server },
                 Some(Action::SetAlias { server, alias }) => Request::SetAlias { server, alias },
                 Some(Action::SetNote { server, id, note }) => Request::SetNote {
@@ -292,11 +305,11 @@ pub fn spawn(
         }
     });
 
-    #[cfg(target_os = "linux")]
     {
         let (m, r) = (model.clone(), repaint.clone());
+        let paths = paths.clone();
         thread::spawn(move || loop {
-            match farplug::discover::browse(Duration::from_secs(5)) {
+            match farplug::discover::find(&paths, Duration::from_secs(5)) {
                 Ok(found) => {
                     let changed = {
                         let mut m = m.lock().unwrap();

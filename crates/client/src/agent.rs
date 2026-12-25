@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -167,6 +168,10 @@ fn serve(agent: &Agent, sock: &mut (impl Read + Write), token: &str, allowed: Re
         Request::Exports { server } => {
             let _ = ipc::write_exports(sock, exports(&server));
         }
+        Request::Discover { timeout_secs } => {
+            let found = crate::discover::browse(Duration::from_secs(timeout_secs));
+            let _ = ipc::write_discovered(sock, found);
+        }
         #[cfg(unix)]
         Request::InputEvents => {
             for e in crate::inputbus::subscribe() {
@@ -236,7 +241,7 @@ impl Agent {
         match req {
             Request::Status => {}
             // Answered by serve() without the state lock.
-            Request::Exports { .. } | Request::InputEvents => {
+            Request::Exports { .. } | Request::Discover { .. } | Request::InputEvents => {
                 bail!("not supported here")
             }
             Request::AddServer { server } => {
@@ -785,5 +790,18 @@ mod tests {
             })
             .unwrap();
         assert!(s.aliases.is_empty());
+    }
+
+    #[test]
+    fn the_agent_answers_discover() {
+        use crate::discover::testing::{announce, wait_for};
+
+        let (_dir, paths, backend) = setup();
+        listen(Arc::new(Agent::new(backend, &paths).unwrap()), &paths).unwrap();
+        let name = format!("farplug-agent-{}", std::process::id());
+        let _server = announce(&name, 4001, "9.8.7");
+        let f = wait_for(&name, || ipc::discover(&paths, Duration::from_secs(1)));
+        assert_eq!(f.address(), format!("{name}.local:4001"));
+        assert_eq!(f.version.as_deref(), Some("9.8.7"));
     }
 }

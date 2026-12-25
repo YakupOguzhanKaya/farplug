@@ -5,7 +5,6 @@ pub mod agent;
 #[cfg(unix)]
 pub mod auth;
 pub mod backend;
-#[cfg(target_os = "linux")]
 pub mod discover;
 #[cfg(unix)]
 pub mod hid;
@@ -25,6 +24,7 @@ pub mod paths;
 pub mod serial;
 pub mod server;
 pub mod supervisor;
+mod sshconfig;
 #[cfg(unix)]
 mod user;
 pub mod userhost;

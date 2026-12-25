@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="280" viewBox="0 0 1200 280">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1f6b55"/>
+      <stop offset="1" stop-color="#2b8a6e"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="280" fill="url(#bg)"/>
+  <rect width="1200" height="280" fill="url(#glow)"/>
+  <g transform="translate(96 74) scale(2.05)" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round">
+    <g fill="#ffffff" stroke="none">
+      <path fill-rule="evenodd" d="M11 0h20a2 2 0 0 1 2 2v16H9V2a2 2 0 0 1 2-2zm4 5v5h4V5zm8 0v5h4V5z"/>
+      <rect x="6" y="16" width="30" height="18" rx="4"/>
+    </g>
+    <path d="M21 34v6c0 6-5 10-11 10H2"/>
+    <path d="M40 14a10 10 0 0 1 0 14M46 8a18 18 0 0 1 0 26"/>
+  </g>
+  <text x="292" y="153" font-family="'DejaVu Sans', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        font-size="84" font-weight="bold" fill="#ffffff">farplug</text>
+  <text x="294" y="204" font-family="'DejaVu Sans', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        font-size="27" fill="#d9f0e7">USB is a short cable. farplug makes it as long as your network.</text>
+</svg>

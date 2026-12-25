@@ -4,14 +4,15 @@
 #
 #   irm https://raw.githubusercontent.com/YakupOguzhanKaya/farplug/master/install/install-client.ps1 | iex
 #
-# Uninstall (usbip-win2 stays; remove it under Settings > Apps if you want):
+# Uninstall (usbip-win2 stays; remove it under Settings > Apps if you want;
+# saved servers and devices stay unless you add -Purge):
 #
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/YakupOguzhanKaya/farplug/master/install/install-client.ps1))) -Uninstall
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/YakupOguzhanKaya/farplug/master/install/install-client.ps1))) -Uninstall [-Purge]
 #
 # For a private repository, set a token with 'repo' scope first:
 #   $env:GITHUB_TOKEN = 'ghp_...'
 # and fetch the script itself with: irm -Headers @{Authorization="Bearer $env:GITHUB_TOKEN"} <url>
-param([switch]$Uninstall)
+param([switch]$Uninstall, [switch]$Purge)
 
 $ErrorActionPreference = 'Stop'
 # The progress bar makes Invoke-WebRequest many times slower on Windows PowerShell 5.
@@ -64,9 +65,15 @@ if ($Uninstall) {
     }
     Stop-Farplug
     Remove-Item -Force -ErrorAction SilentlyContinue $StartMenuLink, $StartupLink
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $Dir, $DataDir
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $Dir
     Set-UserPath $false
-    Write-Host 'farplug removed. usbip-win2 is still installed; remove it under Settings > Apps if you no longer need it.'
+    if ($Purge) {
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $DataDir
+        Write-Host 'farplug removed, with its saved servers and devices.'
+    } else {
+        Write-Host 'farplug removed; kept its saved servers and devices (add -Purge to delete them).'
+    }
+    Write-Host 'usbip-win2 is still installed; remove it under Settings > Apps if you no longer need it.'
     return
 }
 

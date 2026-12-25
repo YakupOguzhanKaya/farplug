@@ -178,13 +178,15 @@ Class and vendor control requests are forwarded too, in both directions, so
 an MSC's GET_MAX_LUN, a printer's soft reset or a serial adapter's baud rate
 reach the real device and its answer comes back.
 
-Data moves without waiting on itself: each IN endpoint keeps one read open
-at the device, writes go out while it waits, and replies are taken by a reader
-task in whatever order they come. Reads ask for 512 bytes and writes are
-gathered up to 512, because a USB 2.0 device behind a Linux server would take
-a 64-byte packet as the end of a transfer. A stall from the device stalls the
-host's endpoint, and the host's CLEAR_FEATURE clears it on the device too. If
-the server goes away, the gadget detaches and the dongle reconnects.
+Data moves without waiting on itself: each bulk IN endpoint keeps up to 24
+reads open at the device, one device packet each, writes go out while they
+wait, and replies are taken by a reader task in whatever order they come.
+Writes are gathered, because a faster device behind a Linux server would take a
+64-byte packet as the end of a transfer; for mass storage the length comes from
+the command itself. A stall from the device stalls the host's endpoint. When
+the host clears it, the reads still queued are cancelled first, since Linux
+refuses to reset an endpoint that has any. If the server goes away, the gadget
+detaches and the dongle reconnects.
 
 Class requests aside, the protocol handles isochronous replies: a transfer's
 per-packet descriptors are read after the payload so the connection stays
@@ -192,7 +194,10 @@ aligned, and the mirror passes them on. What is missing is the machinery that
 would *produce* them — the ESP32 server has no isochronous path in `usb_host`
 and refuses such URBs with `-ENOTSUP` rather than pretending (issue #43).
 
-None of the gadget code has run on hardware yet.
+On hardware, a SuperSpeed USB stick behind a Linux server mounts on macOS
+through the dongle, reading at about 400 KB/s and writing at about 250 KB/s.
+macOS gives a volume 20 seconds to mount and reads the whole FAT in that time,
+so a large FAT32 volume only just makes it.
 
 ## Updating a board that is somewhere else
 

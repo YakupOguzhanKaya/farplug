@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "descriptors.h"
 #include "usbip_proto.h"
 
 static int failures;
@@ -135,6 +136,72 @@ static void ret_submit_layout(void) {
     CHECK(usbip_get_u32(buf + 4) == 12);
 }
 
+static void bulk_only_endpoints(void) {
+    static const uint8_t config[] = {
+        9, 2, 48, 0, 2, 1, 0, 0x80, 50,
+        9, 4, 0, 0, 2, 0x08, 0x06, 0x50, 0,
+        7, 5, 0x81, 2, 0x00, 0x04, 0,
+        7, 5, 0x02, 2, 0x00, 0x04, 0,
+        9, 4, 1, 0, 1, 0x03, 0x00, 0x00, 0,
+        7, 5, 0x83, 3, 8, 0, 10,
+    };
+    usb_config_info_t info;
+    CHECK(usb_parse_config(config, sizeof(config), &info));
+    CHECK(info.n_endpoints == 3);
+    CHECK(info.endpoints[0].bulk_only && info.endpoints[0].interface == 0);
+    CHECK(info.endpoints[1].bulk_only && info.endpoints[1].interface == 0);
+    CHECK(!info.endpoints[2].bulk_only && info.endpoints[2].interface == 1);
+}
+
+static void bot_command(uint8_t cbw[31], uint32_t length, bool in) {
+    memset(cbw, 0, 31);
+    memcpy(cbw, "USBC", 4);
+    for (int i = 0; i < 4; i++) {
+        cbw[8 + i] = (uint8_t)(length >> (8 * i));
+    }
+    cbw[12] = in ? 0x80 : 0;
+}
+
+static void bot_zero_length_packets(void) {
+    uint8_t cbw[31];
+    uint32_t left = 99;
+    uint32_t out = 99;
+
+    /* One sector, delivered in full: the next thing the host reads is status. */
+    bot_command(cbw, 512, true);
+    CHECK(usb_bot_command(cbw, sizeof(cbw), &left, &out) && left == 512);
+    CHECK(!usb_bot_needs_zlp(&left, 512, 64));
+    CHECK(left == 0);
+    CHECK(!usb_bot_needs_zlp(&left, 13, 64));
+
+    /* An odd number of sectors ends on half a SuperSpeed packet. */
+    bot_command(cbw, 2560, true);
+    CHECK(usb_bot_command(cbw, sizeof(cbw), &left, &out));
+    (void)usb_bot_needs_zlp(&left, 2048, 64);
+    CHECK(!usb_bot_needs_zlp(&left, 512, 64));
+
+    /* The device had less than the host asked for. */
+    bot_command(cbw, 4096, true);
+    CHECK(usb_bot_command(cbw, sizeof(cbw), &left, &out));
+    CHECK(usb_bot_needs_zlp(&left, 512, 64));
+    bot_command(cbw, 252, true);
+    CHECK(usb_bot_command(cbw, sizeof(cbw), &left, &out));
+    CHECK(!usb_bot_needs_zlp(&left, 36, 64)); /* already a short packet */
+
+    bot_command(cbw, 0x01020304, false);
+    CHECK(usb_bot_command(cbw, sizeof(cbw), &left, &out) && left == 0);
+    CHECK(out == 0x01020304);
+    bot_command(cbw, 0x01020304, true);
+    CHECK(usb_bot_command(cbw, sizeof(cbw), &left, &out) && left == 0x01020304);
+    CHECK(out == 0);
+
+    left = 7;
+    CHECK(!usb_bot_command(cbw, 30, &left, &out));
+    cbw[0] = 'X';
+    CHECK(!usb_bot_command(cbw, sizeof(cbw), &left, &out));
+    CHECK(left == 7);
+}
+
 int main(void) {
     device_field_offsets();
     devlist_layout();
@@ -142,6 +209,8 @@ int main(void) {
     import_layout();
     submit_decode();
     ret_submit_layout();
+    bulk_only_endpoints();
+    bot_zero_length_packets();
     if (failures != 0) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

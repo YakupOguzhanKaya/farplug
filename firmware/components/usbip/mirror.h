@@ -46,9 +46,18 @@ typedef struct {
 int usbip_mirror_submit(usbip_mirror_t *m, const usbip_submit_t *urb,
                         const uint8_t *out_data, size_t out_len, uint32_t tag);
 
+/* Sends the same IN URB once per tag, in a single write. Returns how many went
+ * out, or -1 when the session is dead. */
+int usbip_mirror_submit_reads(usbip_mirror_t *m, const usbip_submit_t *urb,
+                              const uint32_t *tags, size_t count);
+
 /* Cancels the pending URB submitted with `tag`. Returns 0 when the request
  * went out, or when nothing with that tag is pending. */
 int usbip_mirror_unlink(usbip_mirror_t *m, uint32_t tag);
+
+/* Cancels every pending URB whose tag equals `tag` under `mask`. Returns how
+ * many the server has not confirmed yet, or -1 when the session is dead. */
+int usbip_mirror_cancel(usbip_mirror_t *m, uint32_t tag, uint32_t mask);
 
 /* Waits for the next reply and dispatches it. One task only. Returns 0, or -1
  * when the connection is gone. */

@@ -2,6 +2,9 @@
 
 ## Dongle
 
+- **Prove writes on hardware.** Long writes sometimes stalled until macOS gave
+  up. Cancelling queued reads before a halt is cleared should fix the recovery,
+  but it has only passed the host tests: write a few files, remount, compare.
 - **Auto-attach should be a choice.** Today the dongle attaches on boot and
   again after a detach followed by a replug, with no way to say otherwise. It
   belongs on the control page as a checkbox (stored with the rest of the

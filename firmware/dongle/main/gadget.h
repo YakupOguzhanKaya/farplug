@@ -8,6 +8,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -21,6 +22,8 @@ typedef struct {
     uint8_t mirror;      /* bEndpointAddress in the mirrored descriptor */
     uint8_t remote;      /* bEndpointAddress on the real device */
     uint8_t type;        /* USB_XFER_BULK or USB_XFER_INTERRUPT */
+    uint8_t interface;
+    bool bulk_only;      /* mass storage, Bulk-Only Transport */
     uint16_t max_packet; /* ours: at most 64, the full-speed limit */
     uint16_t remote_max_packet; /* the device's: 512 for a high-speed bulk endpoint */
 } gadget_endpoint_t;

@@ -16,7 +16,9 @@
 #include "usbip_proto.h"
 
 #define USBIP_CLIENT_MAX_INTERFACES 8
-#define USBIP_CLIENT_MAX_PENDING 32
+#define USBIP_CLIENT_MAX_PENDING 64
+/* Reads sent in one go; their headers fit in one TCP segment. */
+#define USBIP_CLIENT_MAX_READS 24
 
 /* One device as the server advertised it. */
 typedef struct {
@@ -33,6 +35,7 @@ typedef struct {
     uint32_t tag;
     bool in;
     bool used;
+    uint32_t unlink_seq; /* of the unlink sent for it, or 0 */
 } usbip_client_pending_t;
 
 typedef struct {
@@ -44,6 +47,8 @@ typedef struct {
     usbip_client_pending_t pending[USBIP_CLIENT_MAX_PENDING];
     /* Unlinks in flight; their reply carries the unlink's own seqnum. */
     usbip_client_pending_t unlinks[4];
+    /* Gathers small messages into one write, so they share a packet. */
+    uint8_t batch[USBIP_CLIENT_MAX_READS * USBIP_CMD_HEADER_LEN];
 } usbip_client_t;
 
 /* The header of one reply, before its payload is read. */
@@ -73,11 +78,22 @@ int usbip_client_import(usbip_client_t *c, const char *busid, usbip_remote_t *ou
 int usbip_client_submit(usbip_client_t *c, const usbip_submit_t *urb, const uint8_t *data,
                         uint32_t tag, uint32_t *seqnum);
 
+/* Sends `count` identical IN URBs in one write, one per tag. Returns how many
+ * went out (fewer when too many are pending), or -1 when the connection
+ * failed. */
+int usbip_client_submit_reads(usbip_client_t *c, const usbip_submit_t *urb,
+                              const uint32_t *tags, size_t count);
+
 /* Asks the server to cancel a pending URB. Its RET_UNLINK carries `*seqnum`
  * and `tag`; with ECONNRESET the URB is gone, with 0 its own reply came
  * first. */
 int usbip_client_send_unlink(usbip_client_t *c, uint32_t victim, uint32_t tag,
                              uint32_t *seqnum);
+
+/* Asks the server to cancel every pending URB whose tag, under `mask`, equals
+ * `tag`. Returns how many are still pending, so call it again until that is 0
+ * to know they are gone, or -1 when the connection failed. */
+int usbip_client_cancel(usbip_client_t *c, uint32_t tag, uint32_t mask);
 
 /* Reads the next reply's header. Must be followed by read_payload for that
  * reply. One task only. Returns 0, or -1 when the connection is gone or the

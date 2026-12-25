@@ -38,7 +38,10 @@ static int read_full(void *ctx, void *buf, size_t len) {
     return 0;
 }
 
+static int writes;
+
 static int write_full(void *ctx, const void *buf, size_t len) {
+    writes++;
     int fd = *(int *)ctx;
     const uint8_t *p = buf;
     while (len > 0) {
@@ -221,6 +224,9 @@ int main(int argc, char **argv) {
     pump_until(&m, 30);
     CHECK(records[30].unlinked);
     CHECK(records[30].cancelled);
+    for (size_t i = 0; i < USBIP_CLIENT_MAX_PENDING; i++) {
+        CHECK(!m.client.pending[i].used); /* the cancelled read is forgotten */
+    }
     CHECK(!records[30].done);
     urb = urb_for(1, USBIP_DIR_OUT, 3);
     CHECK(usbip_mirror_submit(&m, &urb, (const uint8_t *)"end", 3, 31) == 0);
@@ -230,6 +236,46 @@ int main(int argc, char **argv) {
     pump_until(&m, 32);
     CHECK(memcmp(records[32].data, "end", 3) == 0);
     CHECK(!records[30].done);
+
+    /* Several reads go out in one write and are answered in order. */
+    static const uint32_t tags[] = {40, 41};
+    urb = urb_for(2, USBIP_DIR_IN, 3);
+    writes = 0;
+    CHECK(usbip_mirror_submit_reads(&m, &urb, tags, 2) == 2);
+    CHECK(writes == 1);
+    urb = urb_for(1, USBIP_DIR_OUT, 3);
+    CHECK(usbip_mirror_submit(&m, &urb, (const uint8_t *)"one", 3, 42) == 0);
+    CHECK(writes == 2);
+    pump_until(&m, 40);
+    pump_until(&m, 42);
+    CHECK(usbip_mirror_submit(&m, &urb, (const uint8_t *)"two", 3, 43) == 0);
+    pump_until(&m, 41);
+    pump_until(&m, 43);
+    CHECK(memcmp(records[40].data, "one", 3) == 0);
+    CHECK(memcmp(records[41].data, "two", 3) == 0);
+
+    /* Clearing a halt: every read of one endpoint is cancelled, and none is
+     * left to take the data that comes afterwards. */
+    static const uint32_t queued[] = {0x150, 0x250, 0x350};
+    urb = urb_for(2, USBIP_DIR_IN, 3);
+    CHECK(usbip_mirror_submit_reads(&m, &urb, queued, 3) == 3);
+    CHECK(usbip_mirror_cancel(&m, 0x51, 0xff) == 0);
+    writes = 0;
+    CHECK(usbip_mirror_cancel(&m, 0x50, 0xff) == 3);
+    CHECK(usbip_mirror_cancel(&m, 0x50, 0xff) == 3); /* asked once is enough */
+    CHECK(writes == 1);
+    for (int i = 0; i < 3; i++) {
+        CHECK(usbip_mirror_pump(&m) == 0);
+    }
+    CHECK(usbip_mirror_cancel(&m, 0x50, 0xff) == 0);
+    CHECK(!records[0x50].done);
+    urb = urb_for(2, USBIP_DIR_IN, 3);
+    CHECK(usbip_mirror_submit(&m, &urb, NULL, 0, 0x60) == 0);
+    urb = urb_for(1, USBIP_DIR_OUT, 3);
+    CHECK(usbip_mirror_submit(&m, &urb, (const uint8_t *)"new", 3, 0x61) == 0);
+    pump_until(&m, 0x60);
+    pump_until(&m, 0x61);
+    CHECK(memcmp(records[0x60].data, "new", 3) == 0);
 
     /* Nothing pending under a tag: nothing to send. */
     CHECK(usbip_mirror_unlink(&m, 99) == 0);

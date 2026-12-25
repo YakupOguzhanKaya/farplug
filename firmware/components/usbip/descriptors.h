@@ -20,6 +20,7 @@
 
 typedef struct {
     uint8_t interface;
+    bool bulk_only; /* on a mass-storage interface that speaks Bulk-Only Transport */
     uint8_t attributes; /* bmAttributes: transfer type in the low bits */
     uint8_t address;    /* bEndpointAddress as the remote device reports it */
     uint16_t max_packet;
@@ -56,3 +57,14 @@ bool usb_parse_config(const uint8_t *blob, size_t len, usb_config_info_t *out);
  * Returns false when it does not, or when the blob cannot be walked. */
 bool usb_rewrite_endpoints(uint8_t *blob, size_t len, const uint8_t *addresses,
                            size_t count);
+
+/* Recognises a Bulk-Only Transport command block and reports how much data
+ * follows it, to the host (`in_left`) or from it (`out_left`). */
+bool usb_bot_command(const uint8_t *packet, size_t len, uint32_t *in_left,
+                     uint32_t *out_left);
+
+/* Counts a reply of `len` bytes against what the host still expects, and says
+ * whether a zero-length packet must follow it. A host that got everything it
+ * asked for has already ended the transfer, and would take the extra packet as
+ * an empty status block. */
+bool usb_bot_needs_zlp(uint32_t *in_left, size_t len, size_t max_packet);

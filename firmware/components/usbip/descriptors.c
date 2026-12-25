@@ -4,6 +4,10 @@
 
 #define FULL_SPEED_MAX_PACKET 64
 
+#define CLASS_MASS_STORAGE 0x08
+#define PROTOCOL_BULK_ONLY 0x50
+#define BOT_COMMAND_LEN 31
+
 /* Walks the descriptors, calling back for each one. Stops at `len`. */
 static size_t walk(const uint8_t *blob, size_t len, bool (*visit)(const uint8_t *, void *),
                    void *ctx) {
@@ -40,17 +44,25 @@ bool usb_parse_config(const uint8_t *blob, size_t len, usb_config_info_t *out) {
     memset(out, 0, sizeof(*out));
     out->n_interfaces = blob[4];
 
+    uint8_t interface = 0;
+    bool bulk_only = false;
     size_t off = 0;
     while (off + 2 <= len) {
         uint8_t blen = blob[off];
         if (blen < 2 || off + blen > len) {
             return false;
         }
+        if (blob[off + 1] == USB_DT_INTERFACE && blen >= 9) {
+            interface = blob[off + 2];
+            bulk_only = blob[off + 5] == CLASS_MASS_STORAGE && blob[off + 7] == PROTOCOL_BULK_ONLY;
+        }
         if (blob[off + 1] == USB_DT_ENDPOINT && blen >= 7) {
             if (out->n_endpoints >= USB_DESC_MAX_ENDPOINTS) {
                 return false;
             }
             usb_endpoint_info_t *ep = &out->endpoints[out->n_endpoints++];
+            ep->interface = interface;
+            ep->bulk_only = bulk_only;
             ep->address = blob[off + 2];
             ep->attributes = blob[off + 3];
             ep->max_packet = (uint16_t)(blob[off + 4] | (blob[off + 5] << 8));
@@ -115,4 +127,22 @@ bool usb_rewrite_endpoints(uint8_t *blob, size_t len, const uint8_t *addresses,
     }
     /* Every address must have been used, or the mapping is wrong. */
     return ctx.used == count;
+}
+
+bool usb_bot_command(const uint8_t *packet, size_t len, uint32_t *in_left,
+                     uint32_t *out_left) {
+    if (len != BOT_COMMAND_LEN || memcmp(packet, "USBC", 4) != 0) {
+        return false;
+    }
+    uint32_t length = (uint32_t)packet[8] | ((uint32_t)packet[9] << 8) |
+                      ((uint32_t)packet[10] << 16) | ((uint32_t)packet[11] << 24);
+    bool in = (packet[12] & 0x80u) != 0;
+    *in_left = in ? length : 0;
+    *out_left = in ? 0 : length;
+    return true;
+}
+
+bool usb_bot_needs_zlp(uint32_t *in_left, size_t len, size_t max_packet) {
+    *in_left = len < *in_left ? *in_left - (uint32_t)len : 0;
+    return *in_left > 0 && len > 0 && max_packet != 0 && len % max_packet == 0;
 }

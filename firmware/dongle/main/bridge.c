@@ -230,6 +230,8 @@ static bool probe(usbip_client_t *c) {
         map[i].mirror = (uint8_t)((i + 1) | (info.endpoints[i].address & 0x80u));
         map[i].remote = info.endpoints[i].address;
         map[i].type = info.endpoints[i].attributes & 0x03u;
+        map[i].interface = info.endpoints[i].interface;
+        map[i].bulk_only = info.endpoints[i].bulk_only;
         map[i].max_packet = info.endpoints[i].max_packet > 64 ? 64 : info.endpoints[i].max_packet;
         map[i].remote_max_packet = info.endpoints[i].max_packet;
     }

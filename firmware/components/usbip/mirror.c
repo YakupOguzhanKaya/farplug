@@ -18,6 +18,14 @@ int usbip_mirror_submit(usbip_mirror_t *m, const usbip_submit_t *urb,
     return usbip_client_submit(&m->client, urb, in ? NULL : out_data, tag, NULL);
 }
 
+int usbip_mirror_submit_reads(usbip_mirror_t *m, const usbip_submit_t *urb,
+                              const uint32_t *tags, size_t count) {
+    if (urb->direction != USBIP_DIR_IN || urb->length > m->cap) {
+        return -1;
+    }
+    return usbip_client_submit_reads(&m->client, urb, tags, count);
+}
+
 int usbip_mirror_unlink(usbip_mirror_t *m, uint32_t tag) {
     usbip_client_t *c = &m->client;
     uint32_t victim = 0;
@@ -36,6 +44,10 @@ int usbip_mirror_unlink(usbip_mirror_t *m, uint32_t tag) {
     }
 
     return usbip_client_send_unlink(c, victim, tag, NULL);
+}
+
+int usbip_mirror_cancel(usbip_mirror_t *m, uint32_t tag, uint32_t mask) {
+    return usbip_client_cancel(&m->client, tag, mask);
 }
 
 int usbip_mirror_pump(usbip_mirror_t *m) {
